@@ -331,6 +331,8 @@ pub struct Schema {
     /// LOGIQUE BOOLÉENNE (`with_boolean_filters`). `false` par DÉFAUT -> `OR`, `AND`, `NOT` et les parenthèses
     /// de groupement restent refusés dans `search`, `or`/`and` dans `where`.
     pub boolean_filters: bool,
+    /// NOMS DE CHAMP À TIRETS (`with_hyphenated_fields`). `false` par DÉFAUT -> `user-agent=curl` reste refusé.
+    pub hyphenated_fields: bool,
 }
 
 impl Schema {
@@ -365,6 +367,7 @@ impl Schema {
             row_filter: None, // H1 : Plume n'utilise pas le row-filter -> émission byte-identique (mode 0)
             cursor_id: false, // Keyset : OFF -> `id` hors projection (mode 0 byte-identique) ; posé par le daemon sur le browse
             boolean_filters: false, // `OR`/`AND`/`NOT`/parenthèses refusés tant que le consommateur ne les demande pas
+            hyphenated_fields: false, // `user-agent=…` refusé tant que le consommateur ne le demande pas
         }
     }
 
@@ -420,6 +423,7 @@ impl Schema {
             row_filter: None, // H1 : par défaut, aucun filtre de lignes (SQL byte-identique) ; un consommateur en pose un par `with_row_filter`
             cursor_id: false, // Keyset : OFF ; finding/runrecord n'ont pas de colonne `id` réelle -> no-op de toute façon
             boolean_filters: false, // `OR`/`AND`/`NOT`/parenthèses refusés tant que le consommateur ne les demande pas
+            hyphenated_fields: false, // `user-agent=…` refusé tant que le consommateur ne le demande pas
         }
     }
 
@@ -501,6 +505,17 @@ impl Schema {
     /// cette lecture une fois ses propres lecteurs prêts à décliner ces formes.
     pub fn with_boolean_filters(mut self, on: bool) -> Schema {
         self.boolean_filters = on;
+        self
+    }
+
+    /// NOMS DE CHAMP À TIRETS : renvoie une COPIE du schéma qui lit `user-agent` comme un nom de champ, partout
+    /// où une étape prend un champ (filtre, `where`, `by`, `table`, `sort`, `rename`, `top`…). Les fichiers
+    /// importés portent couramment de tels noms.
+    ///
+    /// `eval` FAIT EXCEPTION : `a-b` y est une soustraction. Le champ s'y lit sous un autre nom, après
+    /// `rename user-agent AS ua`. Les objets de savoir (alias, macros, lookups) gardent des identifiants.
+    pub fn with_hyphenated_fields(mut self, on: bool) -> Schema {
+        self.hyphenated_fields = on;
         self
     }
 
@@ -686,7 +701,7 @@ fn metric_base(spec: &str, from: i64, to: i64, row_filter: Option<&RowFilter>, d
             // requête renvoyait TOUTES les séries de la métrique au lieu du sous-ensemble demandé (dans un
             // SIEM : une règle qui ne mesure plus ce qu'elle croit mesurer). On REFUSE, comme `table_conds`
             // pour un terme non supporté et comme `RowFilter::cond_sql` qui va en `1=0`.
-            if !soql_ident_ok(k) {
+            if !soql_field_ok(k) {
                 return Err(format!("metric : label invalide : {k}"));
             }
             conds.push(format!("{}='{}'", d.json_extract("labels", k), d.escape_literal(v)));
@@ -805,7 +820,8 @@ fn soql_in_cond(field: &str, negate: bool, vals: &[String], base: &BaseDef, d: &
 /// jeton espacé, valeur quotée, clause `in`, guillemets internes).
 fn soql_bad_field_msg(field: &str, term: &str) -> String {
     format!(
-        "champ invalide dans le filtre : {field} (un nom de champ n'accepte que lettres, chiffres et « _ » ; pour chercher ce texte tel quel, mettez-le entre guillemets : \"{term}\")"
+        "champ invalide dans le filtre : {field} (un nom de champ n'accepte que lettres, chiffres{} ; pour chercher ce texte tel quel, mettez-le entre guillemets : \"{term}\")",
+        if reading().hyphen { ", « _ » et « - » (pas en fin de nom)" } else { " et « _ »" }
     )
 }
 
@@ -928,10 +944,12 @@ pub(crate) fn soql_term(tk: &SoqlTok, src: &str, base: &BaseDef, d: &dyn Dialect
             // guillemets ; s'ils sont CLOS, `quoted_prefix` a déjà exempté, s'ils ne le sont pas
             // (`foo-bar" = 1`, mesuré) le nom réclamé reste `foo-bar` et la garde doit le voir.
             let claimed = field.trim();
-            if !tk.quoted_prefix(pos) && !soql_ident_ok(field) && soql_fieldish(claimed) {
+            if !tk.quoted_prefix(pos) && !soql_field_ok(field) && soql_fieldish(claimed) {
                 return Err(soql_bad_field_msg(claimed, &tk.source_unquoted(src)));
             }
-            if soql_ident_ok(field) {
+            // Un nom à TIRETS lu dans une phrase quotée reste du texte : `"user-agent=curl"` cherche la phrase,
+            // que le schéma lise ces noms ou non (activer l'option ne change le sens d'aucune requête admise).
+            if soql_ident_ok(field) || (soql_field_ok(field) && !tk.quoted_prefix(pos)) {
                 let fstr = soql_filter_field(field, false, base, d)?; // FIELD FILTERS : rejet si champ masqué (oracle)
                 if op == "=~" {
                     return Ok(Some(format!("{fstr} REGEXP '{}'", d.escape_literal(val))));
@@ -1329,7 +1347,7 @@ fn compile_depth(soql: &str, from: i64, to: i64, depth: u32, schema: &Schema) ->
     };
     // LECTURES ÉTENDUES : même mécanique (thread-local installé au depth 0). Éteintes -> lecture de base.
     let _reading_guard = if depth == 0 {
-        Some(ReadingGuard::enter(Reading { boolean: schema.boolean_filters }))
+        Some(ReadingGuard::enter(Reading { boolean: schema.boolean_filters, hyphen: schema.hyphenated_fields }))
     } else {
         None
     };

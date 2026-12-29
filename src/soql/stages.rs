@@ -155,7 +155,7 @@ fn where_comparison(expr: &str, ocols: &[String], jf: Option<&str>, d: &dyn Dial
     // alias de stage / json_extract), CAST REAL si liste numérique sur champ JSON (même règle
     // que le `where` scalaire). Échappe les valeurs textuelles.
     if let Some((field, negate, vals)) = in_clause_whole(expr.trim()) {
-        if !soql_ident_ok(&field) {
+        if !soql_field_ok(&field) {
             return Err(format!("where : champ invalide : {field}"));
         }
         let numeric = vals.iter().all(|v| soql_num(v));
@@ -184,7 +184,7 @@ fn where_comparison(expr: &str, ocols: &[String], jf: Option<&str>, d: &dyn Dial
         o => return Err(format!("where : opérateur invalide : {o}")),
     };
     let val = valraw.trim_matches('"');
-    if !soql_ident_ok(field) {
+    if !soql_field_ok(field) {
         return Err(format!("where : champ invalide : {field}"));
     }
     let mut fexpr = soql_field(field, ocols, jf, d);
@@ -202,7 +202,7 @@ pub(crate) fn compile_sort(toks: &[&str], mut sql: String, ocols: Vec<String>, j
         Some(x) => (x, "DESC"),
         None => (f, "ASC"),
     };
-    if !soql_ident_ok(field) {
+    if !soql_field_ok(field) {
         return Err(format!("sort : champ invalide : {field}"));
     }
     refuse_unread("sort", toks.get(2..).unwrap_or(&[]), "un seul champ de tri est lu ; forme : `sort champ` (ascendant) ou `sort -champ` (descendant)")?;
@@ -226,7 +226,7 @@ pub(crate) fn compile_head(toks: &[&str], mut sql: String, ocols: Vec<String>) -
 pub(crate) fn compile_rex(toks: &[&str], mut sql: String, mut ocols: Vec<String>, jf: Option<&str>, d: &dyn Dialect) -> Result<(String, Vec<String>), String> {
     if toks.len() < 3 { return Err("rex : 'rex <champ> \"<motif à groupes nommés>\"' attendu".into()); }
     let field = toks[1];
-    if !soql_ident_ok(field) { return Err(format!("rex : champ invalide : {field}")); }
+    if !soql_field_ok(field) { return Err(format!("rex : champ invalide : {field}")); }
     let pat = toks[2..].join(" ");
     let pat = pat.trim().trim_matches('"').trim_matches('\'');
     if pat.is_empty() { return Err("rex : motif vide".into()); }
@@ -292,7 +292,7 @@ pub(crate) fn compile_rename(toks: &[&str], mut sql: String, mut ocols: Vec<Stri
             [o, kw, n] if kw.eq_ignore_ascii_case("as") => (*o, *n),
             _ => return Err(format!("rename : 'a AS b' attendu, reçu : '{}'", seg.trim())),
         };
-        if !soql_ident_ok(old) || !soql_ident_ok(new) {
+        if !soql_field_ok(old) || !soql_field_ok(new) {
             return Err(format!("rename : identifiant invalide : {old} AS {new}"));
         }
         pairs.push((old.to_string(), new.to_string()));
@@ -334,7 +334,7 @@ pub(crate) fn compile_top(toks: &[&str], mut sql: String, mut ocols: Vec<String>
         return Err(format!("{} : nombre négatif interdit : {n}", toks[0]));
     }
     let field = toks.get(idx).copied().unwrap_or("");
-    if !soql_ident_ok(field) {
+    if !soql_field_ok(field) {
         return Err(format!("{} : champ invalide : {field}", toks[0]));
     }
     refuse_unread(toks[0], toks.get(idx + 1..).unwrap_or(&[]), &format!("un seul champ est lu, sans `by` ; forme : `{} [N] champ`", toks[0]))?;
@@ -529,7 +529,7 @@ pub(crate) fn compile_join(stage: &str, mut sql: String, mut ocols: Vec<String>,
     let d = schema.dialect;
     let after = stage.strip_prefix("join").unwrap_or("").trim_start();
     let field = after.split(|c: char| c.is_whitespace() || c == '[').next().unwrap_or("").trim();
-    if !soql_ident_ok(field) {
+    if !soql_field_ok(field) {
         return Err(format!("join : champ invalide : {field}"));
     }
     // FIELD FILTERS : `USING(<clé>)` compare la colonne NOMMÉE, sans expression possible : sur le sac, le
@@ -570,7 +570,7 @@ pub(crate) fn compile_mvexpand(toks: &[&str], mut sql: String, mut ocols: Vec<St
     // json_each ; garde `json_valid(...) ELSE '[]'` -> un champ absent/scalaire non-JSON donne
     // ZÉRO ligne au lieu d'une erreur SQLite qui avorterait la requête. `f` validé `soql_ident_ok`.
     let field = toks.get(1).copied().unwrap_or("");
-    if !soql_ident_ok(field) {
+    if !soql_field_ok(field) {
         return Err(format!("mvexpand : champ invalide : {field}"));
     }
     refuse_unread("mvexpand", toks.get(2..).unwrap_or(&[]), "un seul champ est lu ; forme : `mvexpand champ`")?;
@@ -605,7 +605,7 @@ pub(crate) fn compile_lookup(toks: &[&str], mut sql: String, mut ocols: Vec<Stri
         return Err(format!("lookup : nom de table invalide : {name}"));
     }
     let keyfield = toks.get(2).copied().unwrap_or("");
-    if !soql_ident_ok(keyfield) {
+    if !soql_field_ok(keyfield) {
         return Err(format!("lookup : champ-clé invalide : {keyfield}"));
     }
     let output_at = toks.iter().position(|w| w.eq_ignore_ascii_case("output"));

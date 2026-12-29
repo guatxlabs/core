@@ -82,10 +82,12 @@ pub(crate) fn refuse_where_connector(expr: &str) -> Result<(), String> {
 pub(crate) struct Reading {
     /// `Schema::with_boolean_filters`.
     pub(crate) boolean: bool,
+    /// `Schema::with_hyphenated_fields`.
+    pub(crate) hyphen: bool,
 }
 
 thread_local! {
-    static READING: std::cell::Cell<Reading> = const { std::cell::Cell::new(Reading { boolean: false }) };
+    static READING: std::cell::Cell<Reading> = const { std::cell::Cell::new(Reading { boolean: false, hyphen: false }) };
 }
 
 pub(crate) fn reading() -> Reading {

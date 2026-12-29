@@ -1,5 +1,5 @@
 //! LECTURES OPTIONNELLES DU LANGAGE, posées par le `Schema` : `with_boolean_filters` (`OR`, `AND`, `NOT`,
-//! parenthèses).
+//! parenthèses), `with_hyphenated_fields` (`user-agent=curl`).
 //!
 //! MÉTHODE — PAR EXÉCUTION, comme `unread_forms_refused.rs` : chaque requête est compilée, son SQL EXÉCUTÉ
 //! par le module `sqlite3` de `python3` (`GUATX_CORE_PYTHON3`), et ce sont les LIGNES qui sont comparées.
@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 
 /// (ts, host, message, sac JSON).
 const LIGNES: &[(i64, &str, &str, &str)] = &[
-    (1, "h1", "login ok", r#"{"user":"bob"}"#),
-    (2, "h2", "login failed", r#"{"user":"eve"}"#),
+    (1, "h1", "login ok", r#"{"user":"bob","user-agent":"curl","nb-octets":"10"}"#),
+    (2, "h2", "login failed", r#"{"user":"eve","user-agent":"wget","nb-octets":"9"}"#),
     (3, "h1", "logout", "{}"),
     (4, "h3", "sleep(5) OR 1", r#"{"user":"bob"}"#),
     (5, "h2", "Login OK", r#"{"user":"root"}"#),
@@ -259,4 +259,63 @@ fn arbres_tires_au_sort() {
     }
     let refs: Vec<(&str, &str)> = cas.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     lignes(&logique(), &refs);
+}
+
+// ---------------------------------------------------------------------------------------------
+// NOMS DE CHAMP À TIRETS.
+// ---------------------------------------------------------------------------------------------
+
+fn tirets() -> Schema {
+    Schema::events().with_hyphenated_fields(true)
+}
+
+#[test]
+fn un_nom_a_tirets_se_lit_partout_ou_une_etape_prend_un_champ() {
+    lignes(&tirets(), &[
+        ("search user-agent=curl | table ts", "1"),
+        ("search user-agent = curl | table ts", "1"),
+        ("search user-agent in (curl, wget) | table ts", "1,2"),
+        ("search user-agent=~^w | table ts,user-agent", "2|wget"),
+        ("search nb-octets>9 | table ts", "1"), // comparaison NUMÉRIQUE, pas textuelle
+        ("search | where user-agent=curl | table ts", "1"),
+        ("search | where user-agent in (wget) | table ts", "2"),
+        ("search ts<3 | stats count by user-agent", "curl|1,wget|1"),
+        ("search ts<3 | stats sum(nb-octets) by host", "h1|10,h2|9"),
+        ("search ts<3 | fields ts,user-agent | sort -user-agent | head 1", "2|wget"),
+        ("search ts<3 | top 5 user-agent", "curl|1,wget|1"),
+        ("search ts<3 | dedup user-agent | table ts", "1,2"),
+        ("search ts<3 | eventstats dc(user-agent) | table ts,dc", "1|2,2|2"),
+        ("search ts<3 | rename user-agent as ua | eval maj = upper(ua) | table maj", "CURL,WGET"),
+        ("search ts<3 | rename host as nom-d-hote | table nom-d-hote", "h1,h2"),
+        ("search user=eve | table user-agent,ts | join user-agent [search | stats count by user-agent]", "wget|2|1"),
+        // Le texte reste du texte : phrase guillemetée, terme sans opérateur, soustraction d'`eval`.
+        (r#"search "user-agent=curl" | table ts"#, ""),
+        ("search log-in | table ts", ""),
+        ("search ts=5 | eval x = ts-severity | table x", "0"),
+    ]);
+    refus(&tirets(), &[
+        ("search user-=a", "champ invalide dans le filtre : user-"),
+        ("search http.status=1", "champ invalide dans le filtre : http.status"),
+        ("search | table a-", "champ invalide"),
+        ("search | table -a", "champ invalide"),
+        ("search | lookup ma-table host", "nom de table invalide"),
+        ("search | eval a-b = 1", "nom de champ invalide"),
+    ]);
+    // Éteinte, l'option laisse le refus d'origine, mot pour mot ; le SQL des autres requêtes est le même.
+    refus(&Schema::events(), &[("search user-agent=curl", "(un nom de champ n'accepte que lettres, chiffres et « _ » ;")]);
+    for q in ["search \"user-agent=curl\"", "search \"foo-bar\"=1", "search \"foo-bar\" = 1", "search rate-limit x", "search 2026-07-25T10:00:00", "search | sort -ts"] {
+        assert_eq!(compile(q, &tirets()).map(|c| c.sql), compile(q, &Schema::events()).map(|c| c.sql), "`{q}`");
+    }
+}
+
+#[test]
+fn un_nom_a_tirets_se_masque_comme_un_autre() {
+    let mut m = FieldMaskSet::new();
+    m.insert("user-agent", MaskAction::Mask);
+    let s = tirets().with_boolean_filters(true).with_masks(m);
+    refus(&s, &[("search user-agent=curl", "champ masqué"), ("search host=h1 OR user-agent in (curl)", "champ masqué")]);
+    lignes(&s, &[
+        ("search ts<3 | table user-agent", "***,***"),
+        ("search ts=1 | table fields", r#"{"user":"bob","nb-octets":"10"}"#),
+    ]);
 }

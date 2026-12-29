@@ -156,6 +156,17 @@ pub(crate) fn soql_ident_ok(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// UN NOM DE CHAMP LISIBLE par la compilation en cours : un identifiant (`soql_ident_ok`), ou, si le schéma le
+/// demande (`with_hyphenated_fields`), un nom à tirets (`user-agent`) : une lettre ou `_` en tête, pas de tiret
+/// en fin. Un tel nom n'est émis QU'EN identifiant quoté (`soql_qid`) ou en clé JSON, où un tiret ne
+/// signifie rien ; il ne contient ni guillemet, ni point, ni crochet.
+///
+/// NE VAUT QUE POUR UN CHAMP. Un nom de table de `lookup`, de métrique, de macro, d'objet de savoir, une
+/// cible d'`eval` ou un groupe de `rex` restent des identifiants (`soql_ident_ok`).
+pub(crate) fn soql_field_ok(s: &str) -> bool {
+    soql_ident_ok(s) || (reading().hyphen && !s.contains('.') && !s.ends_with('-') && soql_fieldish(s))
+}
+
 /// TRUE si `s` a la FORME d'un nom de champ, c'est-à-dire si un jeton `s<op>valeur` PRÉTEND filtrer un
 /// champ : commence par une lettre ASCII ou `_`, et ne contient que `[A-Za-z0-9_.-]`. Sert à distinguer
 /// un nom de champ MAL ÉCRIT (`x-forwarded-for`, `http.status` -> erreur explicite) d'un terme dont la
@@ -252,7 +263,7 @@ impl<'a> InClause<'a> {
     ///     c'est du groupement. Elle est retirée EN TÊTE seulement, jamais au milieu, et réémise
     ///     verbatim par l'appelant (`grouping()`), donc rien du texte de l'utilisateur ne disparaît.
     ///
-    /// Le reste doit être un identifiant ENTIER (`soql_ident_ok`, cf. `field`).
+    /// Le reste doit être un nom de champ ENTIER (`soql_field_ok`, cf. `field`).
     fn from_caps(caps: &regex::Captures<'a>) -> InClause<'a> {
         let token = caps.get(1).map(|m| m.as_str()).unwrap_or("");
         let open = caps.get(4).map(|m| m.as_str()).unwrap_or("");
@@ -280,7 +291,7 @@ impl<'a> InClause<'a> {
     /// clause, y compris un caractère que ce code ne nomme nulle part. La seule erreur possible par
     /// omission est donc un REFUS, jamais un filtre sur un champ que l'utilisateur n'a pas nommé.
     pub(crate) fn field(&self) -> Result<&'a str, &'a str> {
-        if soql_ident_ok(self.claimed) {
+        if soql_field_ok(self.claimed) {
             Ok(self.claimed)
         } else if self.claimed.is_empty() {
             Err(self.token) // rien après le groupement : on nomme ce qui a été tapé
@@ -427,7 +438,7 @@ pub(crate) struct FieldList(Vec<String>);
 
 impl FieldList {
     /// Liste séparée par des VIRGULES SEULES (`by`, `fields`, `dedup`). AUCUNE ENTRÉE N'EST JETÉE :
-    /// la liste part telle quelle à `soql_ident_ok`, qui tranche — et lui seul. Une étape sans
+    /// la liste part telle quelle à `soql_field_ok`, qui tranche — et lui seul. Une étape sans
     /// argument donne `"".split(',')` = UNE entrée vide, refusée comme les autres : aucun cas
     /// particulier à écrire, et aucune liste demandée ne peut s'évaporer.
     pub(crate) fn commas(raw: &str) -> Result<FieldList, BadFieldEntry> {
@@ -451,7 +462,7 @@ impl FieldList {
         if entries.is_empty() {
             return Err(BadFieldEntry(None));
         }
-        match entries.iter().find(|e| !soql_ident_ok(e)) {
+        match entries.iter().find(|e| !soql_field_ok(e)) {
             Some(bad) => Err(BadFieldEntry(Some(bad.clone()))),
             None => Ok(FieldList(entries)),
         }
@@ -501,7 +512,7 @@ pub(crate) fn soql_agg(tok: &str, cols: &[String], json_field: Option<&str>, d: 
         if tok.ends_with(')') {
             let func = &tok[..o];
             let field = &tok[o + 1..tok.len() - 1];
-            if !soql_ident_ok(field) {
+            if !soql_field_ok(field) {
                 return Err(format!("champ invalide : {field}"));
             }
             let qf = soql_field(field, cols, json_field, d);
