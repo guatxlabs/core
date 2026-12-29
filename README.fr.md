@@ -54,13 +54,14 @@ let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Sc
 // délégué au `Dialect` de la cible (SQLite/DuckDB/ClickHouse), c'est le point d'étranglement unique.
 ```
 ```sh
-cargo test                   # 194 tests (166 unitaires + 22 d'intégration + 5 parité différentielle + 1 doctest), 2 ignorés
-cargo test --features forge  # 216 tests (schéma + tests Forge activés)
-cargo test --all-features    # 225 tests (+ modules `ai` et `cold_tier`)
+cargo test                   # 205 tests (166 unitaires + 33 d'intégration + 5 parité différentielle + 1 doctest), 2 ignorés
+cargo test --features forge  # 227 tests (schéma + tests Forge activés)
+cargo test --all-features    # 236 tests (+ modules `ai` et `cold_tier`)
 ```
 
 ### Nom de champ et recherche plein-texte
-Un nom de champ n'accepte que **lettres, chiffres et `_`**.
+Un nom de champ n'accepte que **lettres, chiffres et `_`** (et `-` si le schéma le demande, cf.
+[Lectures optionnelles](#lectures-optionnelles-éteintes-par-défaut)).
 
 **Ce qui est refusé.** Dans un filtre de base (`search …`) ou un `where`, un terme dont la **partie
 gauche** a la *forme* d'un nom de champ sans en être un valide est **refusé**, avec un message qui
@@ -160,7 +161,8 @@ fixe* : un second agrégat ou un alias dans `stats`, `eventstats` et `timechart`
 `| rename count AS n`), un `BY` en majuscules, un argument en trop de `sort`, `head`, `top`, `rare`,
 `mvexpand`, `lookup`, `rate`, `append` ou `join` sont refusés en nommant le jeton. Coût assumé : un
 guillemet double isolé ne s'écrit plus hors d'un motif `rex` entre guillemets (dans une expression
-régulière : `\x22`). Sans aucune de ces formes, le SQL émis est inchangé à l'octet.
+régulière : `\x22`). `where` lit une comparaison : un `or`/`and` suivi d'une seconde est refusé aussi,
+comme un nombre négatif dans `top`/`rare`. Sans aucune de ces formes, le SQL émis est inchangé à l'octet.
 
 **Ce n'est pas une liste d'étapes, c'est une propriété vérifiée sur celles que le code déclare.** Une
 énumération écrite à la main avait déjà manqué une étape : `lookup … OUTPUT` découpait la chaîne
@@ -208,6 +210,32 @@ comme dans `table`, donc `in (a,,b)` rend `IN ('a','b')` (limite assumée, mesur
 **entièrement** vide (`in ()`, `in (,,)`) ne rend aucune valeur — SQLite n'ayant pas de `IN ()`, elle
 se replie sur `1=0` (`in`) / `1=1` (`not in`), jamais sur un filtre évanoui.
 
+### Lectures optionnelles (éteintes par défaut)
+Trois lectures se posent sur le `Schema`. Éteintes, chaque requête rend le même SQL, ou le même refus, que
+sans elles. Elles le sont parce qu'un consommateur qui lit lui-même le texte de la requête doit d'abord s'y
+préparer.
+
+| Méthode | Ce qu'elle lit |
+|---|---|
+| `with_boolean_filters(true)` | `OR`, `AND`, `NOT` et les parenthèses dans `search` ; `or`/`and`/`not` dans `where` |
+| `with_hyphenated_fields(true)` | `user-agent=curl` : un nom de champ à tirets, dans toute étape qui prend un champ |
+| `with_fulltext_index(…)` | les termes libres passent d'abord par un index SQLite FTS5, à lignes identiques |
+
+- **Logique booléenne.** `search (host=a OR host=b) NOT user=root`. ET et OU au même niveau demandent des
+  parenthèses : `a b OR c` est refusé, car les langages ne lui donnent pas tous le même sens. `NOT` rend
+  toute ligne que son terme ne retient pas, y compris sans le champ (`user!=root` les écarte). Dans `search`
+  les opérateurs sont en majuscules, et un `or` en minuscules devant une clause est refusé. Dans `where`, un
+  mot que ne suit aucune comparaison reste dans la valeur (`where host=a or b` compare à `a or b`).
+  **Avant de l'activer**, vérifier tout raccourci qui extrait `source=…` du texte : avec
+  `source=a OR source=b`, ne garder que `a` perd des lignes.
+- **Champs à tirets.** Dans `eval`, `a-b` reste une soustraction : passer par `rename user-agent AS ua`. Une
+  phrase guillemetée reste du texte. Tables de lookup, macros et objets de savoir gardent des identifiants.
+- **Index plein texte.** L'index réduit les lignes et le `LIKE` d'origine tranche. Un index de mots
+  (`unicode61`) n'aide qu'un terme qui contient un séparateur (`10.0.0.5`, `"login failed"`) ; un mot seul
+  demande un index `trigram`. Le consommateur garantit que l'index est à jour. Ce n'est pas toujours plus
+  rapide : sur un million de lignes, une adresse rare passe de 158 à 3 ms, mais un terme présent une ligne sur
+  deux passe de 1 à 235 ms sur 1 % de la période. À activer requête par requête, pas pour toutes.
+
 ### Bornes de compilation (le texte de requête est une entrée NON FIABLE)
 La compilation a lieu **avant** tout budget d'exécution du store : elle porte donc ses propres bornes.
 Chacune a un défaut sûr et se règle par l'environnement. **Au dépassement, une erreur claire est rendue
@@ -239,7 +267,7 @@ demande **pas** de redémarrer le service ; en revanche une valeur valide déjà
 redémarrage.
 
 ## Statut
-- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 194 tests (216 avec `--features forge`, 225 avec `--all-features`), mesurés le 2026-11-24 sur la version 0.2.6.
+- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 205 tests (227 avec `--features forge`, 236 avec `--all-features`), mesurés le 2026-12-29.
 - ✅ Consommé par la console Forge et par Plume via une **git-dep épinglée par tag** :
   `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — un clone autonome de
   l'un ou l'autre produit compile sans avoir ce dépôt en voisin. **Épinglez `v0.2.6` ou plus récent.**

@@ -55,13 +55,14 @@ let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Sc
 // delegated to the target's `Dialect` (SQLite/DuckDB/ClickHouse), it is the single choke point.
 ```
 ```sh
-cargo test                   # 194 tests (166 unit + 22 integration + 5 differential parity + 1 doctest), 2 ignored
-cargo test --features forge  # 216 tests (Forge schema + tests enabled)
-cargo test --all-features    # 225 tests (+ `ai` and `cold_tier` modules)
+cargo test                   # 205 tests (166 unit + 33 integration + 5 differential parity + 1 doctest), 2 ignored
+cargo test --features forge  # 227 tests (Forge schema + tests enabled)
+cargo test --all-features    # 236 tests (+ `ai` and `cold_tier` modules)
 ```
 
 ### Field name and full-text search
-A field name accepts only **letters, digits and `_`**.
+A field name accepts only **letters, digits and `_`** (plus `-` when the schema asks for it, see
+[Optional readings](#optional-readings-off-by-default)).
 
 **What is refused.** In a base filter (`search …`) or a `where`, a term whose **left-hand side** has
 the *shape* of a field name without being a valid one is **refused**, with a message that names that
@@ -160,7 +161,8 @@ grammar*: a second aggregate or an alias in `stats`, `eventstats` and `timechart
 `| rename count AS n`), an uppercase `BY`, an extra argument to `sort`, `head`, `top`, `rare`,
 `mvexpand`, `lookup`, `rate`, `append` or `join` are refused, naming the token. Accepted cost: an
 isolated double quote can no longer be written outside a quoted `rex` pattern (in a regular
-expression: `\x22`). Without any of these forms, the SQL emitted is unchanged byte for byte.
+expression: `\x22`). `where` reads one comparison: an `or`/`and` followed by a second one is refused
+too, as is a negative count in `top`/`rare`. Without any of these forms, the SQL emitted is unchanged byte for byte.
 
 **This is not a list of stages, it is a property checked on the ones the code declares.** A
 hand-written enumeration had already missed a stage: `lookup … OUTPUT` split the string
@@ -208,6 +210,31 @@ as in `table`, so `in (a,,b)` gives `IN ('a','b')` (accepted limit, measured); a
 **entirely** empty list (`in ()`, `in (,,)`) gives no value — SQLite having no `IN ()`, it
 falls back on `1=0` (`in`) / `1=1` (`not in`), never on a filter that vanished.
 
+### Optional readings (off by default)
+Three readings are set on the `Schema`. Off, every query gives the same SQL, or the same refusal, as
+without them. They are off because a consumer that reads the query text itself has to be ready first.
+
+| Method | What it reads |
+|---|---|
+| `with_boolean_filters(true)` | `OR`, `AND`, `NOT` and parentheses in `search`; `or`/`and`/`not` in `where` |
+| `with_hyphenated_fields(true)` | `user-agent=curl`: a field name with hyphens, in every stage that takes a field |
+| `with_fulltext_index(…)` | bare terms go through an SQLite FTS5 index first, with the same rows |
+
+- **Boolean filters.** `search (host=a OR host=b) NOT user=root`. AND and OR at the same level need
+  parentheses: `a b OR c` is refused, because languages disagree on its meaning. `NOT` returns every
+  row its term does not match, including rows without the field (`user!=root` leaves those out).
+  In `search` the operators are uppercase, and a lowercase `or` before a clause is refused. In `where`,
+  a word that no comparison follows stays part of the value (`where host=a or b` compares to `a or b`).
+  **Before turning it on**, check any shortcut that extracts `source=…` from the text: with
+  `source=a OR source=b`, keeping only `a` loses rows.
+- **Hyphenated fields.** In `eval`, `a-b` stays a subtraction: use `rename user-agent AS ua` first. A quoted
+  phrase stays text. Lookup tables, macros and knowledge objects keep plain identifiers.
+- **Full-text index.** The index narrows the rows and the original `LIKE` decides. A word index
+  (`unicode61`) only helps a term that contains a separator (`10.0.0.5`, `"login failed"`); a single word
+  needs a `trigram` index. The consumer guarantees that the index is up to date. It is not always
+  faster: on a million rows, a rare address goes from 158 ms to 3 ms, but a term found in every other row
+  goes from 1 ms to 235 ms over 1 % of the period. Turn it on per query, not for all of them.
+
 ### Compilation bounds (the query text is UNTRUSTED input)
 Compilation happens **before** any execution budget of the store: it therefore carries its own bounds.
 Each has a safe default and is set through the environment. **When it is exceeded, a clear error is
@@ -239,7 +266,7 @@ require restarting the service; on the other hand a valid value already read sta
 restart.
 
 ## Status
-- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 194 tests (216 with `--features forge`, 225 with `--all-features`), measured on 2026-11-24 on version 0.2.6.
+- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 205 tests (227 with `--features forge`, 236 with `--all-features`), measured on 2026-12-29.
 - ✅ Consumed by the Forge console and by Plume via a **git-dep pinned by tag**:
   `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — a standalone clone of
   either product compiles without having this repository next to it. **Pin `v0.2.6` or later.**

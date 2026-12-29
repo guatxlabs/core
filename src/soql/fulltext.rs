@@ -13,6 +13,12 @@
 //!    dernier peut en être le début : il est cherché comme PRÉFIXE. Un terme d'un seul mot (`erreur`) ne donne
 //!    donc rien à cet index-là ; `10.0.0.5`, `/etc/passwd` ou `"login failed"` si.
 //!
+//! CE N'EST PAS TOUJOURS PLUS RAPIDE, ET C'EST AU CONSOMMATEUR DE CHOISIR, requête par requête : l'index rend
+//! TOUTES les lignes du terme avant les bornes de temps et avant `head`. Mesuré sur un million de lignes
+//! (SQLite 3.55) : une adresse rare passe de 158 à 3 ms ; un terme présent dans une ligne sur deux, cherché
+//! dans 1 % de la période, passe de 1 à 235 ms, et de moins de 1 à 787 ms devant `sort -ts | head 100`. Le
+//! consommateur connaît la fenêtre et peut compter les lignes du terme avec une limite ; pas le compilateur.
+//!
 //! `%` et `_` du terme sont des jokers du `LIKE` d'origine : ils coupent le terme, comme un caractère non ASCII.
 //! Le repli de casse de FTS5 couvre celui de `LIKE` (ASCII), et le retrait des accents n'enlève pas de ligne.
 
