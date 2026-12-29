@@ -1,4 +1,4 @@
-use super::{mitre_parent_sql, soql_esc, soql_qid};
+use super::{mitre_parent_sql, soql_esc, soql_qid, FullTextIndex};
 
 // ---------------------------------------------------------------------------------------------
 // DIALECT — SPI d'ÉMISSION SQL (readiness pivot « pluggable store »).
@@ -35,6 +35,11 @@ pub trait Dialect: Send + Sync {
     fn mitre_parent(&self, col: &str) -> String;
     /// Terme libre : `col LIKE '%pat%'` — `pat` est DÉJÀ échappé (`soql_esc`) par l'appelant.
     fn like_contains(&self, col: &str, escaped_pat: &str) -> String;
+    /// Terme libre `term` (NON échappé), avec l'index plein texte de la base s'il est déclaré. Par défaut
+    /// l'index est ignoré : `like_contains` seul.
+    fn free_text(&self, col: &str, term: &str, _index: Option<&FullTextIndex>) -> String {
+        self.like_contains(col, &self.escape_literal(term))
+    }
     /// Quoting d'identifiant (mots réservés SQLite). Délègue à la fonction publique `soql_qid`.
     fn quote_ident(&self, ident: &str) -> String;
     /// Échappement d'un littéral chaîne. Délègue à la fonction publique `soql_esc`.
@@ -64,6 +69,13 @@ impl Dialect for SqliteDialect {
     }
     fn like_contains(&self, col: &str, escaped_pat: &str) -> String {
         format!("{col} LIKE '%{escaped_pat}%'")
+    }
+    fn free_text(&self, col: &str, term: &str, index: Option<&FullTextIndex>) -> String {
+        let like = self.like_contains(col, &self.escape_literal(term));
+        match index.and_then(|ix| ix.sqlite_prefilter(term)) {
+            Some(pre) => format!("({pre} AND {like})"), // l'index réduit, le LIKE décide (cf. `fulltext`)
+            None => like,
+        }
     }
     fn quote_ident(&self, ident: &str) -> String {
         soql_qid(ident)

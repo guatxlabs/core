@@ -2602,6 +2602,7 @@ AND lk.\"key\"=\"src_ip\"";
             ("stages.rs", include_str!("soql/stages.rs")),
             ("knowledge.rs", include_str!("soql/knowledge.rs")),
             ("dialect.rs", include_str!("soql/dialect.rs")),
+            ("fulltext.rs", include_str!("soql/fulltext.rs")),
             ("mask.rs", include_str!("soql/mask.rs")),
         ];
         let declared: Vec<String> = files[0]

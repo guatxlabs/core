@@ -1,5 +1,5 @@
 //! LECTURES OPTIONNELLES DU LANGAGE, posées par le `Schema` : `with_boolean_filters` (`OR`, `AND`, `NOT`,
-//! parenthèses), `with_hyphenated_fields` (`user-agent=curl`).
+//! parenthèses), `with_hyphenated_fields` (`user-agent=curl`), `with_fulltext_index` (termes libres par FTS5).
 //!
 //! MÉTHODE — PAR EXÉCUTION, comme `unread_forms_refused.rs` : chaque requête est compilée, son SQL EXÉCUTÉ
 //! par le module `sqlite3` de `python3` (`GUATX_CORE_PYTHON3`), et ce sont les LIGNES qui sont comparées.
@@ -7,7 +7,7 @@
 //!
 //! OPTION ÉTEINTE : `unread_forms_refused.rs` et `plume_parity.rs` tiennent les refus et le SQL d'origine.
 
-use guatx_core::soql::{compile, KnowledgeSet, FieldMaskSet, MaskAction, Schema};
+use guatx_core::soql::{compile, FullTextIndex, FullTextTokens, KnowledgeSet, FieldMaskSet, MaskAction, Schema};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -35,6 +35,11 @@ for q in qs.split("\n-- SUIVANTE\n"):
 
 /// Exécute chaque SQL ; rend une ligne de texte par requête (`a|b,c|d`), ou `None` sans moteur autorisé.
 fn executer(sqls: &[String]) -> Option<Vec<String>> {
+    executer_sur(sqls, "")
+}
+
+/// Comme `executer`, après `plus` (tables et lignes de plus).
+fn executer_sur(sqls: &[String], plus: &str) -> Option<Vec<String>> {
     let py = std::env::var("GUATX_CORE_PYTHON3").unwrap_or_else(|_| "python3".to_string());
     let ok = Command::new(&py).args(["-I", "-c", "import sqlite3"]).output().map(|o| o.status.success()).unwrap_or(false);
     if !ok {
@@ -49,6 +54,7 @@ fn executer(sqls: &[String]) -> Option<Vec<String>> {
             esc(host), esc(message), esc(bag)
         ));
     }
+    script.push_str(plus);
     script.push_str("\n-- REQUETES\n");
     script.push_str(&sqls.join("\n-- SUIVANTE\n"));
     let mut p = Command::new(py).args(["-I", "-c", PY]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("moteur");
@@ -318,4 +324,138 @@ fn un_nom_a_tirets_se_masque_comme_un_autre() {
         ("search ts<3 | table user-agent", "***,***"),
         ("search ts=1 | table fields", r#"{"user":"bob","nb-octets":"10"}"#),
     ]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// TERMES LIBRES PAR L'INDEX PLEIN TEXTE.
+// ---------------------------------------------------------------------------------------------
+
+/// Les tables FTS5 de l'essai : (nom, option `tokenize`, genre déclaré au schéma). `fts_defaut` est le DDL
+/// d'une table sans option.
+const INDEX: &[(&str, &str, FullTextTokens)] = &[
+    ("fts_defaut", "", FullTextTokens::Words { token_chars: "" }),
+    ("fts_mots", r#", tokenize="unicode61 remove_diacritics 2 tokenchars '_-.:/@'""#, FullTextTokens::Words { token_chars: "_-.:/@" }),
+    ("fts_tri", ", tokenize='trigram'", FullTextTokens::Trigram),
+];
+
+fn avec_index(k: usize) -> Schema {
+    let (table, _, tokens) = INDEX[k];
+    Schema::events().with_boolean_filters(true).with_fulltext_index(FullTextIndex {
+        table: table.into(),
+        column: "message".into(),
+        row_key: "id".into(),
+        tokens,
+    })
+}
+
+/// DIFFÉRENTIEL : des messages et des termes tirés d'un même alphabet piégeux (mots collés, casse, accents
+/// précomposés et combinés, jokers de `LIKE`, guillemets, séparateurs, `İ`), chaque terme étant le plus souvent une
+/// TRANCHE d'un message. Avec l'index et sans, mêmes lignes.
+#[test]
+fn l_index_plein_texte_ne_change_aucune_ligne() {
+    const MOTS: &[&str] = &[
+        "login", "Login", "fail", "failed", "10.0.0.5", "/etc/passwd", "a_b", "50%", "Zoé", "Zoe\u{301}", "it's", "\\", "x-y", "user@host",
+        "::1", "İSTANBUL", "ß", "é", "K", "\u{212a}elvin", "日本語", "f(x)", "*", "AND", "NEAR", "^", "+", "a", "ok", "\t",
+    ];
+    const LIENS: &[&str] = &[" ", "", "=", "/", "\"", ", ", "-", "."];
+    let mut etat = 11u64;
+    let mut n = move |max: usize| {
+        etat = etat.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (etat >> 33) as usize % max
+    };
+    let mut messages: Vec<String> = Vec::new();
+    for _ in 0..300 {
+        let mut m = String::new();
+        for _ in 0..1 + n(6) {
+            m.push_str(MOTS[n(MOTS.len())]);
+            m.push_str(LIENS[n(LIENS.len())]);
+        }
+        messages.push(m);
+    }
+    let mut plus = String::new();
+    for (i, m) in messages.iter().enumerate() {
+        plus.push_str(&format!("INSERT INTO event(id,ts,message,fields) VALUES({0},{0},'{1}','{{}}');\n", 100 + i, m.replace('\'', "''")));
+    }
+    for (table, tokenize, _) in INDEX {
+        plus.push_str(&format!(
+            "CREATE VIRTUAL TABLE {table} USING fts5(message, source, category, content='event', content_rowid='id'{tokenize});\nINSERT INTO {table}({table}) VALUES('rebuild');\n"
+        ));
+    }
+    let mut termes: Vec<String> = Vec::new();
+    while termes.len() < 500 {
+        let m: Vec<char> = messages[n(messages.len())].chars().filter(|c| *c != '"').collect();
+        if m.is_empty() {
+            continue;
+        }
+        let (a, l) = (n(m.len()), 1 + n(14));
+        let t: String = m[a..(a + l).min(m.len())].iter().collect();
+        // Entre guillemets : un terme, quoi qu'il contienne ; un `=` en ferait un filtre de champ.
+        if t.contains(['=', ':', '<', '>', '~', '!']) || t == "*" {
+            continue;
+        }
+        termes.push(if n(3) == 0 { t.to_uppercase() } else { t });
+    }
+    let requete = |t: &str, i: usize| match i % 3 {
+        0 => format!("search \"{t}\" | stats list(ts)"),
+        1 => format!("search NOT \"{t}\" | stats list(ts)"),
+        _ => format!("search \"{t}\" OR host=h1 | stats list(ts)"),
+    };
+    let sans = Schema::events().with_boolean_filters(true);
+    let mut sqls: Vec<String> = Vec::new();
+    for (i, t) in termes.iter().enumerate() {
+        sqls.push(compile(&requete(t, i), &sans).expect("compile").sql);
+        for k in 0..INDEX.len() {
+            sqls.push(compile(&requete(t, i), &avec_index(k)).expect("compile").sql);
+        }
+    }
+    let Some(vu) = executer_sur(&sqls, &plus) else { return };
+    let pas = 1 + INDEX.len();
+    let trier = |s: &str| -> Vec<String> {
+        assert!(!s.starts_with("ERREUR"), "{s}");
+        let mut v: Vec<String> = s.split(',').map(str::to_string).collect();
+        v.sort();
+        v
+    };
+    let (mut servis, mut trouves) = ([0usize; 3], 0usize);
+    for (i, t) in termes.iter().enumerate() {
+        let veut = trier(&vu[i * pas]);
+        trouves += usize::from(i % 3 == 0 && veut != [""]);
+        for k in 0..INDEX.len() {
+            assert_eq!(trier(&vu[i * pas + 1 + k]), veut, "terme {t:?}, index {}\n{}", INDEX[k].0, sqls[i * pas + 1 + k]);
+            servis[k] += usize::from(sqls[i * pas + 1 + k].contains("MATCH"));
+        }
+    }
+    // L'essai doit exercer l'index, et des termes qui trouvent quelque chose.
+    assert!(servis.iter().all(|s| *s > 60) && trouves > 100, "index consulté {servis:?} fois, {trouves} termes trouvés");
+}
+
+#[test]
+fn l_index_n_est_consulte_que_quand_il_couvre_le_terme() {
+    let conds = |q: &str, s: &Schema| compile(q, s).expect(q).sql.split(" WHERE ").skip(1).collect::<Vec<_>>().join(" WHERE ");
+    let pre = |table: &str, m: &str, like: &str| {
+        format!("(\"id\" IN (SELECT rowid FROM \"{table}\" WHERE \"{table}\" MATCH '\"message\" : ({m})') AND message LIKE '%{like}%')")
+    };
+    let (defaut, mots, tri) = (avec_index(0), avec_index(1), avec_index(2));
+    assert_eq!(conds("search \"login failed\"", &defaut), pre("fts_defaut", "\"failed\" *", "login failed"));
+    assert_eq!(conds("search \"a login failed.\"", &defaut), pre("fts_defaut", "\"login failed\"", "a login failed."));
+    assert_eq!(conds("search 10.0.0.5", &defaut), pre("fts_defaut", "\"0 0 5\" *", "10.0.0.5"));
+    assert_eq!(conds("search \"/etc/x y_z\"", &defaut), pre("fts_defaut", "\"etc x y\" *", "/etc/x y_z"));
+    assert_eq!(conds("search \"it's ok\"", &tri), pre("fts_tri", "\"it''s ok\"", "it''s ok"));
+    assert_eq!(conds("search error", &tri), pre("fts_tri", "\"error\"", "error"));
+    assert_eq!(conds("search \"50% cpu\"", &tri), pre("fts_tri", "\" cpu\"", "50% cpu"));
+    for (s, q) in [(&defaut, "search error"), (&mots, "search 10.0.0.5"), (&tri, "search ok"), (&tri, "search \"a_b\""), (&defaut, "search \"é ok\"")] {
+        if q.contains('é') {
+            assert!(conds(q, s).contains("\"ok\" *"), "{}", conds(q, s)); // l'espace suffit à séparer
+        } else {
+            assert_eq!(conds(q, s), conds(q, &Schema::events()), "`{q}`");
+        }
+    }
+    // Un filtre de champ n'est pas un terme libre ; un masque sur la colonne refuse toujours.
+    assert_eq!(conds("search message=\"login failed\"", &tri), conds("search message=\"login failed\"", &Schema::events()));
+    let mut m = FieldMaskSet::new();
+    m.insert("message", MaskAction::Mask);
+    refus(&avec_index(2).with_masks(m), &[("search \"login failed\"", "recherche plein-texte interdite")]);
+    // Les autres dialectes ignorent l'index.
+    let duck = |s: Schema| compile("search \"login failed\"", &s.with_dialect(&guatx_core::soql::DUCKDB_DIALECT)).expect("duckdb").sql;
+    assert_eq!(duck(avec_index(2)), duck(Schema::events()));
 }

@@ -108,6 +108,8 @@ pub(crate) fn mitre_parent_sql(col: &str) -> String {
 mod boolean;
 mod dialect;
 pub use dialect::*;
+mod fulltext;
+pub use fulltext::*;
 
 // ---------------------------------------------------------------------------------------------
 // DÉCOUPAGE EN SOUS-MODULES — PUR DÉPLACEMENT, comportement byte-identique.
@@ -227,6 +229,9 @@ pub struct BaseDef {
     /// `true` -> quand le schéma a un `env_filter` actif (mode 1), `table_base` ajoute
     /// `env_id = '<env>'` au WHERE. `false` (Forge finding/runrecord — pas d'env_id) -> jamais.
     pub has_env_id: bool,
+    /// Index plein texte de `freetext_col` (`Schema::with_fulltext_index`). `None` par DÉFAUT -> un terme libre
+    /// reste un `LIKE` seul.
+    pub fulltext: Option<FullTextIndex>,
 }
 
 /// FILTRE DE LIGNES OBLIGATOIRE (H1 — isolation tenant). Contrainte `<column> IN (<ids>)` INJECTÉE par le
@@ -354,6 +359,7 @@ impl Schema {
                 freetext_col: Some("message".into()),
                 indexed_fields: HOT_FIELDS.iter().map(|s| s.to_string()).collect(),
                 has_env_id: true, // event.env_id -> scopable par environnement
+                fulltext: None,
             },
             alts: vec![],
             metric: true,
@@ -401,6 +407,7 @@ impl Schema {
                 freetext_col: Some("title".into()),
                 indexed_fields: vec![],
                 has_env_id: false, // Forge : finding n'a pas d'env_id (axe env = Plume)
+                fulltext: None,
             },
             alts: vec![BaseDef {
                 keyword: "runs".into(),
@@ -411,6 +418,7 @@ impl Schema {
                 freetext_col: Some("detail".into()),
                 indexed_fields: vec![],
                 has_env_id: false, // Forge : runrecord n'a pas d'env_id
+                fulltext: None,
             }],
             metric: false,
             // Forge active le rollup purple : corrélation au niveau technique parente (opt-in).
@@ -516,6 +524,15 @@ impl Schema {
     /// `rename user-agent AS ua`. Les objets de savoir (alias, macros, lookups) gardent des identifiants.
     pub fn with_hyphenated_fields(mut self, on: bool) -> Schema {
         self.hyphenated_fields = on;
+        self
+    }
+
+    /// INDEX PLEIN TEXTE : renvoie une COPIE du schéma dont les termes libres (`search "login failed"`) sont
+    /// pré-filtrés par cet index FTS5, sur la base par défaut. Mêmes lignes qu'avec le `LIKE` seul, qui reste
+    /// dans la condition ; un terme que l'index ne sait pas couvrir garde le SQL d'avant. SQLite seulement :
+    /// les autres dialectes ignorent l'index. Conditions à tenir par le consommateur : `FullTextIndex`.
+    pub fn with_fulltext_index(mut self, index: FullTextIndex) -> Schema {
+        self.default.fulltext = Some(index);
         self
     }
 
@@ -978,7 +995,7 @@ pub(crate) fn soql_term(tk: &SoqlTok, src: &str, base: &BaseDef, d: &dyn Dialect
         Some(col) if mask_for(col).is_some() => {
             Err(format!("recherche plein-texte interdite : le champ « {col} » est masqué pour votre rôle"))
         }
-        Some(col) => Ok(Some(d.like_contains(col, &d.escape_literal(&tk.text)))),
+        Some(col) => Ok(Some(d.free_text(col, &tk.text, base.fulltext.as_ref()))),
         None => Err(format!("terme libre non supporté ici : '{}'", tk.text)),
     }
 }
