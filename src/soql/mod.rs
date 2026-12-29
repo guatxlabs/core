@@ -328,6 +328,9 @@ pub struct Schema {
     /// cacherait des événements. Se COMPOSE avec `prune_message_projection` (les deux ne touchent que la
     /// liste de projection de base).
     pub cursor_id: bool,
+    /// LOGIQUE BOOLÉENNE (`with_boolean_filters`). `false` par DÉFAUT -> `OR`, `AND`, `NOT` et les parenthèses
+    /// de groupement restent refusés dans `search`, `or`/`and` dans `where`.
+    pub boolean_filters: bool,
 }
 
 impl Schema {
@@ -361,6 +364,7 @@ impl Schema {
             prune_message_projection: false, // Phase B : OFF -> SELECT de base inchangé (mode 0 byte-identique)
             row_filter: None, // H1 : Plume n'utilise pas le row-filter -> émission byte-identique (mode 0)
             cursor_id: false, // Keyset : OFF -> `id` hors projection (mode 0 byte-identique) ; posé par le daemon sur le browse
+            boolean_filters: false, // `OR`/`AND`/`NOT`/parenthèses refusés tant que le consommateur ne les demande pas
         }
     }
 
@@ -415,6 +419,7 @@ impl Schema {
             prune_message_projection: false, // Phase B : OFF (Forge finding/runrecord n'ont pas de colonne `message`)
             row_filter: None, // H1 : par défaut, aucun filtre de lignes (SQL byte-identique) ; un consommateur en pose un par `with_row_filter`
             cursor_id: false, // Keyset : OFF ; finding/runrecord n'ont pas de colonne `id` réelle -> no-op de toute façon
+            boolean_filters: false, // `OR`/`AND`/`NOT`/parenthèses refusés tant que le consommateur ne les demande pas
         }
     }
 
@@ -483,6 +488,19 @@ impl Schema {
     /// résultat au-delà de la colonne `id` supplémentaire, seulement l'ajout de la clé de tri stable.
     pub fn with_cursor_id(mut self, on: bool) -> Schema {
         self.cursor_id = on;
+        self
+    }
+
+    /// LOGIQUE BOOLÉENNE : renvoie une COPIE du schéma qui LIT `OR`, `AND`, `NOT` et les parenthèses dans le
+    /// filtre de base (`search (host=a OR host=b) NOT user=root`) et `or`/`and`/`not` dans `where`. ET et OU au
+    /// même niveau sans parenthèses restent refusés.
+    ///
+    /// PRÉREQUIS, ET RAISON DU DÉFAUT À `false` : un consommateur qui lit lui-même le texte de la requête
+    /// (raccourci vers un agrégat, élagage de partitions, extraction de `source=…`) tient aujourd'hui chaque
+    /// terme pour OBLIGATOIRE. `source=a OR source=b` lui ferait garder la seule partition `a`. Il active
+    /// cette lecture une fois ses propres lecteurs prêts à décliner ces formes.
+    pub fn with_boolean_filters(mut self, on: bool) -> Schema {
+        self.boolean_filters = on;
         self
     }
 
@@ -713,6 +731,11 @@ fn metric_base(spec: &str, from: i64, to: i64, row_filter: Option<&RowFilter>, d
     Ok((sql, ocols))
 }
 
+/// Un caractère d'opérateur de filtre (`=`, `:`, `!=`, `>=`, `=~`…).
+pub(crate) fn is_op_char(c: char) -> bool {
+    matches!(c, '=' | ':' | '!' | '<' | '>' | '~')
+}
+
 /// Re-colle un filtre `champ op valeur` éclaté par des espaces (`source = "x"` -> `source="x"`),
 /// pour tolérer la syntaxe SQL habituelle. Fusionne `<ident> <op…>` et tout jeton finissant par un
 /// opérateur (= : ! < > ~) avec le jeton suivant. Un terme libre sans opérateur reste intact.
@@ -720,7 +743,6 @@ fn metric_base(spec: &str, from: i64, to: i64, row_filter: Option<&RowFilter>, d
 /// prétendu) et couvre les octets source du premier au dernier fragment (`beg`..`end`), de sorte que
 /// le texte que l'utilisateur a réellement tapé — espaces compris — reste récupérable en aval.
 fn soql_glue_spaced_ops(tokens: Vec<SoqlTok>) -> Vec<SoqlTok> {
-    fn is_op(c: char) -> bool { matches!(c, '=' | ':' | '!' | '<' | '>' | '~') }
     let mut out: Vec<SoqlTok> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -737,11 +759,11 @@ fn soql_glue_spaced_ops(tokens: Vec<SoqlTok>) -> Vec<SoqlTok> {
         // COMMENCE par du texte quoté (`quoted_prefix(1)`) : là, l'analyste ouvre une phrase, pas un
         // nom de champ, et son jeton doit suivre le chemin historique à l'octet près.
         let gluable = bare || (!t.quoted_prefix(1) && soql_fieldish(&t.text));
-        if gluable && i < tokens.len() && tokens[i].text.starts_with(is_op) {
+        if gluable && i < tokens.len() && tokens[i].text.starts_with(is_op_char) {
             t.absorb(&tokens[i]);
             i += 1;
         }
-        if t.text.ends_with(is_op) && i < tokens.len() {
+        if t.text.ends_with(is_op_char) && i < tokens.len() {
             t.absorb(&tokens[i]);
             i += 1;
         }
@@ -787,6 +809,28 @@ fn soql_bad_field_msg(field: &str, term: &str) -> String {
     )
 }
 
+/// LA CONDITION D'UNE CLAUSE `champ [not] in (…)` reconnue dans `src`. `None` : ce n'est pas une clause
+/// (un de ses bouts est entre guillemets).
+pub(crate) fn soql_in_clause(c: &InClause<'_>, src: &str, base: &BaseDef, d: &dyn Dialect) -> Result<Option<String>, String> {
+    // CORE-1 : le pré-pass court AVANT le tokenize/quote-handling — la clause n'est réelle que si ses
+    // deux bouts sont au niveau de quotation 0 (cf. `InClause::quoted_end`).
+    if c.quoted_end(src) {
+        return Ok(None);
+    }
+    // NOM DE CHAMP ENTIER, sinon REFUS : `InClause::field` rend le nom réclamé (jeton entier moins
+    // le groupement de tête) ou le texte à refuser EN LE NOMMANT EN ENTIER (`cache/status`,
+    // `user@host`, `foo(host`) au lieu de le tronquer en un filtre muet sur son dernier segment.
+    let field = c.field().map_err(|bad| soql_bad_field_msg(bad, &c.text().replace('"', "")))?;
+    let vals = c.values();
+    if vals.is_empty() {
+        // CORE-4 : liste VIDE (`in ()` / `in (,,)`). SQLite refuse `x IN ()` (erreur de parse) -> on ne
+        // peut pas l'émettre littéralement. Une liste vide = ensemble d'appartenance vide : `in` -> FAUX
+        // partout (`1=0`), `not in` -> VRAI partout (`1=1`). JAMAIS un filtre ÉVANOUI (qui renverrait tout).
+        return Ok(Some(if c.negate() { "1=1".to_string() } else { "1=0".to_string() }));
+    }
+    soql_in_cond(field, c.negate(), &vals, base, d).map(Some)
+}
+
 /// PRÉ-PASS `in`/`not in` : extrait chaque clause `champ [not] in (...)` de la chaîne de filtres,
 /// pousse sa condition SQL dans `conds`, et renvoie la chaîne PRIVÉE de ces spans (le reste suit le
 /// chemin de filtre normal : glue + tokenize + split d'opérateurs). Le nom de champ n'est PAS lu ici :
@@ -797,37 +841,18 @@ fn soql_in_collect(first: &str, base: &BaseDef, conds: &mut Vec<String>, d: &dyn
     let mut err: Option<String> = None;
     let out = in_clauses_replace(first, |c| {
         if err.is_some() { return String::from(" "); }
-        // CORE-1 : le pré-pass court AVANT le tokenize/quote-handling — la clause n'est réelle que si ses
-        // deux bouts sont au niveau de quotation 0 (cf. `InClause::quoted_end`).
-        if c.quoted_end(first) {
-            return c.text().to_string(); // span verbatim : pas une clause `in`
-        }
         // LE GROUPEMENT N'APPARTIENT PAS À LA CLAUSE : les parenthèses ouvrantes de tête sont REMISES
         // dans le texte résiduel, où elles repartent en terme libre — et y sont REFUSÉES comme parenthèse
         // de groupement (`unread_search_structure`). Avant ce refus, `search (foo in (1,2))` rendait
         // `… IN (1,2) AND message LIKE '%(%' AND message LIKE '%)%'`, en silence.
         let keep = format!("{} ", c.grouping());
-        // NOM DE CHAMP ENTIER, sinon REFUS : `InClause::field` rend le nom réclamé (jeton entier moins
-        // le groupement de tête) ou le texte à refuser EN LE NOMMANT EN ENTIER (`cache/status`,
-        // `user@host`, `foo(host`) au lieu de le tronquer en un filtre muet sur son dernier segment.
-        let field = match c.field() {
-            Ok(f) => f,
-            Err(bad) => {
-                err = Some(soql_bad_field_msg(bad, &c.text().replace('"', "")));
+        match soql_in_clause(&c, first, base, d) {
+            Ok(None) => return c.text().to_string(), // span verbatim : pas une clause `in`
+            Ok(Some(cond)) => conds.push(cond),
+            Err(e) => {
+                err = Some(e);
                 return String::from(" ");
             }
-        };
-        let vals = c.values();
-        if vals.is_empty() {
-            // CORE-4 : liste VIDE (`in ()` / `in (,,)`). SQLite refuse `x IN ()` (erreur de parse) -> on ne
-            // peut pas l'émettre littéralement. Une liste vide = ensemble d'appartenance vide : `in` -> FAUX
-            // partout (`1=0`), `not in` -> VRAI partout (`1=1`). JAMAIS un filtre ÉVANOUI (qui renverrait tout).
-            conds.push(if c.negate() { "1=1".to_string() } else { "1=0".to_string() });
-            return keep;
-        }
-        match soql_in_cond(field, c.negate(), &vals, base, d) {
-            Ok(cond) => conds.push(cond),
-            Err(e) => err = Some(e),
         }
         keep
     });
@@ -843,6 +868,12 @@ fn soql_in_collect(first: &str, base: &BaseDef, conds: &mut Vec<String>, d: &dyn
 /// byte-identique). `ko_depth` borne la récursion des eventtypes (un eventtype référençant un autre).
 /// Réutilisé par `ko_special_token` pour détendre un filtre d'eventtype par le MÊME chemin (masque de champ inclus).
 fn table_conds(first: &str, base: &BaseDef, d: &dyn Dialect, ko_depth: u32) -> Result<Vec<String>, String> {
+    // `OR`/`AND`/`NOT`/parenthèses, si le schéma les lit ET que le filtre en contient. Sinon, lecture de base.
+    if reading().boolean {
+        if let Some(conds) = search_tree(first, base, d, ko_depth)? {
+            return Ok(conds);
+        }
+    }
     let mut conds: Vec<String> = Vec::new();
     // OP 2 (`in` / `not in`) : pré-pass dédié AVANT glue/tokenize. La liste `(a,b,c)` porte virgules/
     // espaces que `soql_tokenize` éclaterait ; on l'extrait au niveau string. Le gate est de la PERF
@@ -856,84 +887,82 @@ fn table_conds(first: &str, base: &BaseDef, d: &dyn Dialect, ko_depth: u32) -> R
         first
     };
     for tk in soql_glue_spaced_ops(soql_tokenize_marked(first)) {
-        // KNOWLEDGE OBJECTS : `eventtype=NOM` / `tag=LABEL` DÉTENDUS ici (précèdent field=value). Scope
-        // KO sans eventtype/tag -> `None` -> jeton traité normalement (mode 0 byte-identique).
-        if let Some(cond) = ko_special_token(&tk.text, base, d, ko_depth)? {
-            conds.push(cond);
-            continue;
-        }
-        // `*` SEUL = joker « tous les événements » (convention SIEM/Splunk) -> AUCUN filtre (match-all),
-        // et NON un terme libre `message LIKE '%*%'` (scan plein-texte lent qui ne matchait QUE les events
-        // contenant littéralement « * »). N'affecte PAS les globs de valeur `champ=val*` (interceptés plus
-        // haut par le branch `val.contains('*')`) ni un `*` quoté. Identité dans un AND (`search * source=x`).
-        if tk.text == "*" {
-            continue;
-        }
-        let mut matched = false;
-        for op in ["=~", ">=", "<=", "!=", "=", ":", ">", "<"] {
-            if let Some(pos) = tk.text.find(op) {
-                let field = &tk.text[..pos];
-                let val = &tk.text[pos + op.len()..];
-                // ÉTAGE 3 DE LA GARDE DE NOM DE CHAMP — FAIL-CLOSED. Un jeton NON QUOTÉ qui PRÉTEND
-                // nommer un champ (partie gauche en FORME d'identifiant : `x-forwarded-for`,
-                // `http.status`) mais dont le nom n'est pas un identifiant valide tombait dans la
-                // branche terme-libre : `message LIKE '%foo-bar=1%'` -> scan plein-texte NON BORNÉ à la
-                // place d'un filtre indexé, et surtout un JEU DE LIGNES DIFFÉRENT de celui demandé
-                // (faux négatif MUET dans une règle de détection). On refuse explicitement.
-                // EXEMPTION MESURÉE : une PHRASE quotée n'est pas un nom de champ — l'analyste a écrit
-                // `search "user-agent=curl/7.68"`. Sans cette exemption, la garde refusait ces phrases
-                // (6 formes réalistes mesurées) : c'était une régression, pas une protection. L'exemption
-                // se demande à `quoted_prefix(pos)`, DONC sur la PARTIE GAUCHE de l'opérateur et non sur le
-                // jeton : guillemeter la seule VALEUR (`x-forwarded-for="10.0.0.1"`) n'exempte rien, car
-                // rien de la partie gauche ne vient des guillemets. Exempté -> chemin LIKE historique.
-                // `field.trim()` : dans TOUT le langage, un nom est délimité par des blancs — un blanc
-                // n'appartient jamais au nom. Un blanc ne peut se retrouver DANS un jeton qu'en venant de
-                // guillemets ; s'ils sont CLOS, `quoted_prefix` a déjà exempté, s'ils ne le sont pas
-                // (`foo-bar" = 1`, mesuré) le nom réclamé reste `foo-bar` et la garde doit le voir.
-                let claimed = field.trim();
-                if !tk.quoted_prefix(pos) && !soql_ident_ok(field) && soql_fieldish(claimed) {
-                    return Err(soql_bad_field_msg(claimed, &tk.source_unquoted(first)));
-                }
-                if soql_ident_ok(field) {
-                    let fstr = soql_filter_field(field, false, base, d)?; // FIELD FILTERS : rejet si champ masqué (oracle)
-                    if op == "=~" {
-                        conds.push(format!("{fstr} REGEXP '{}'", d.escape_literal(val)));
-                        matched = true;
-                        break;
-                    }
-                    let sqlop = match op { "!=" => "<>", ":" => "=", _ => op };
-                    if matches!(op, ":" | "=") && val.starts_with('~') {
-                        conds.push(format!("{fstr} REGEXP '{}'", d.escape_literal(&val[1..])));
-                    } else if matches!(op, ":" | "=" | "!=") && val.contains('*') {
-                        let like = d.escape_literal(val).replace('*', "%");
-                        let likeop = if op == "!=" { "NOT LIKE" } else { "LIKE" };
-                        conds.push(format!("{fstr} {likeop} '{like}'"));
-                    } else if soql_num(val) {
-                        conds.push(format!("{} {sqlop} {val}", soql_filter_field(field, true, base, d)?));
-                    } else {
-                        conds.push(format!("{fstr} {sqlop} '{}'", d.escape_literal(val)));
-                    }
-                    matched = true;
-                    break;
-                }
+        conds.extend(soql_term(&tk, first, base, d, ko_depth)?);
+    }
+    Ok(conds)
+}
+
+/// LA CONDITION D'UN TERME du filtre de base (`champ<op>valeur`, `eventtype=`/`tag=`, terme libre). `src` est
+/// le texte dont `tk` porte les bornes. `None` : `*`, qui ne filtre rien.
+pub(crate) fn soql_term(tk: &SoqlTok, src: &str, base: &BaseDef, d: &dyn Dialect, ko_depth: u32) -> Result<Option<String>, String> {
+    // KNOWLEDGE OBJECTS : `eventtype=NOM` / `tag=LABEL` DÉTENDUS ici (précèdent field=value). Scope
+    // KO sans eventtype/tag -> `None` -> jeton traité normalement (mode 0 byte-identique).
+    if let Some(cond) = ko_special_token(&tk.text, base, d, ko_depth)? {
+        return Ok(Some(cond));
+    }
+    // `*` SEUL = joker « tous les événements » (convention SIEM/Splunk) -> AUCUN filtre (match-all),
+    // et NON un terme libre `message LIKE '%*%'` (scan plein-texte lent qui ne matchait QUE les events
+    // contenant littéralement « * »). N'affecte PAS les globs de valeur `champ=val*` (interceptés plus
+    // haut par le branch `val.contains('*')`) ni un `*` quoté. Identité dans un AND (`search * source=x`).
+    if tk.text == "*" {
+        return Ok(None);
+    }
+    for op in ["=~", ">=", "<=", "!=", "=", ":", ">", "<"] {
+        if let Some(pos) = tk.text.find(op) {
+            let field = &tk.text[..pos];
+            let val = &tk.text[pos + op.len()..];
+            // ÉTAGE 3 DE LA GARDE DE NOM DE CHAMP — FAIL-CLOSED. Un jeton NON QUOTÉ qui PRÉTEND
+            // nommer un champ (partie gauche en FORME d'identifiant : `x-forwarded-for`,
+            // `http.status`) mais dont le nom n'est pas un identifiant valide tombait dans la
+            // branche terme-libre : `message LIKE '%foo-bar=1%'` -> scan plein-texte NON BORNÉ à la
+            // place d'un filtre indexé, et surtout un JEU DE LIGNES DIFFÉRENT de celui demandé
+            // (faux négatif MUET dans une règle de détection). On refuse explicitement.
+            // EXEMPTION MESURÉE : une PHRASE quotée n'est pas un nom de champ — l'analyste a écrit
+            // `search "user-agent=curl/7.68"`. Sans cette exemption, la garde refusait ces phrases
+            // (6 formes réalistes mesurées) : c'était une régression, pas une protection. L'exemption
+            // se demande à `quoted_prefix(pos)`, DONC sur la PARTIE GAUCHE de l'opérateur et non sur le
+            // jeton : guillemeter la seule VALEUR (`x-forwarded-for="10.0.0.1"`) n'exempte rien, car
+            // rien de la partie gauche ne vient des guillemets. Exempté -> chemin LIKE historique.
+            // `field.trim()` : dans TOUT le langage, un nom est délimité par des blancs — un blanc
+            // n'appartient jamais au nom. Un blanc ne peut se retrouver DANS un jeton qu'en venant de
+            // guillemets ; s'ils sont CLOS, `quoted_prefix` a déjà exempté, s'ils ne le sont pas
+            // (`foo-bar" = 1`, mesuré) le nom réclamé reste `foo-bar` et la garde doit le voir.
+            let claimed = field.trim();
+            if !tk.quoted_prefix(pos) && !soql_ident_ok(field) && soql_fieldish(claimed) {
+                return Err(soql_bad_field_msg(claimed, &tk.source_unquoted(src)));
             }
-        }
-        if !matched {
-            if let Some(msg) = unread_search_structure(&tk, first, &base.keyword) {
-                return Err(msg);
-            }
-            match &base.freetext_col {
-                // FIELD FILTERS : un terme LIBRE scanne la colonne plein-texte (message) via LIKE -> si CE champ est
-                // masqué pour l'appelant, la recherche libre est un ORACLE sur sa valeur -> REJET fail-closed.
-                Some(col) if mask_for(col).is_some() => {
-                    return Err(format!("recherche plein-texte interdite : le champ « {col} » est masqué pour votre rôle"));
+            if soql_ident_ok(field) {
+                let fstr = soql_filter_field(field, false, base, d)?; // FIELD FILTERS : rejet si champ masqué (oracle)
+                if op == "=~" {
+                    return Ok(Some(format!("{fstr} REGEXP '{}'", d.escape_literal(val))));
                 }
-                Some(col) => conds.push(d.like_contains(col, &d.escape_literal(&tk.text))),
-                None => return Err(format!("terme libre non supporté ici : '{}'", tk.text)),
+                let sqlop = match op { "!=" => "<>", ":" => "=", _ => op };
+                return Ok(Some(if matches!(op, ":" | "=") && val.starts_with('~') {
+                    format!("{fstr} REGEXP '{}'", d.escape_literal(&val[1..]))
+                } else if matches!(op, ":" | "=" | "!=") && val.contains('*') {
+                    let like = d.escape_literal(val).replace('*', "%");
+                    let likeop = if op == "!=" { "NOT LIKE" } else { "LIKE" };
+                    format!("{fstr} {likeop} '{like}'")
+                } else if soql_num(val) {
+                    format!("{} {sqlop} {val}", soql_filter_field(field, true, base, d)?)
+                } else {
+                    format!("{fstr} {sqlop} '{}'", d.escape_literal(val))
+                }));
             }
         }
     }
-    Ok(conds)
+    if let Some(msg) = unread_search_structure(tk, src, &base.keyword) {
+        return Err(msg);
+    }
+    match &base.freetext_col {
+        // FIELD FILTERS : un terme LIBRE scanne la colonne plein-texte (message) via LIKE -> si CE champ est
+        // masqué pour l'appelant, la recherche libre est un ORACLE sur sa valeur -> REJET fail-closed.
+        Some(col) if mask_for(col).is_some() => {
+            Err(format!("recherche plein-texte interdite : le champ « {col} » est masqué pour votre rôle"))
+        }
+        Some(col) => Ok(Some(d.like_contains(col, &d.escape_literal(&tk.text)))),
+        None => Err(format!("terme libre non supporté ici : '{}'", tk.text)),
+    }
 }
 
 /// UN TERME LIBRE QUI EST EN FAIT DE LA STRUCTURE QUE LE FILTRE DE BASE NE LIT PAS.
@@ -1295,6 +1324,12 @@ fn compile_depth(soql: &str, from: i64, to: i64, depth: u32, schema: &Schema) ->
     // parité stricte. RAII : restauré au Drop même en erreur/`?`. Les depths > 0 héritent du scope du parent.
     let _mask_guard = if depth == 0 {
         Some(MaskGuard::enter(&schema.field_masks))
+    } else {
+        None
+    };
+    // LECTURES ÉTENDUES : même mécanique (thread-local installé au depth 0). Éteintes -> lecture de base.
+    let _reading_guard = if depth == 0 {
+        Some(ReadingGuard::enter(Reading { boolean: schema.boolean_filters }))
     } else {
         None
     };

@@ -144,7 +144,13 @@ pub(crate) fn compile_timechart(toks: &[&str], mut sql: String, mut ocols: Vec<S
 
 pub(crate) fn compile_where(toks: &[&str], mut sql: String, ocols: Vec<String>, jf: Option<&str>, d: &dyn Dialect) -> Result<(String, Vec<String>), String> {
     let expr = toks[1..].join(" ");
-    refuse_where_connector(&expr)?;
+    let cond = where_condition(&expr, &|one| where_comparison(one, &ocols, jf, d))?;
+    sql = format!("SELECT * FROM ({sql}) WHERE {cond}");
+    Ok((sql, ocols))
+}
+
+/// UNE comparaison de `where` : `champ op valeur` ou `champ [not] in (…)`.
+fn where_comparison(expr: &str, ocols: &[String], jf: Option<&str>, d: &dyn Dialect) -> Result<String, String> {
     // OP 2 (`in` / `not in`) dans `where` : résout le champ via `soql_field` (colonne réelle /
     // alias de stage / json_extract), CAST REAL si liste numérique sur champ JSON (même règle
     // que le `where` scalaire). Échappe les valeurs textuelles.
@@ -153,15 +159,14 @@ pub(crate) fn compile_where(toks: &[&str], mut sql: String, ocols: Vec<String>, 
             return Err(format!("where : champ invalide : {field}"));
         }
         let numeric = vals.iter().all(|v| soql_num(v));
-        let mut fexpr = soql_field(&field, &ocols, jf, d);
+        let mut fexpr = soql_field(&field, ocols, jf, d);
         let list = if numeric {
             if fexpr.starts_with("json_extract") { fexpr = d.cast_real(&fexpr); }
             vals.join(",")
         } else {
             vals.iter().map(|v| format!("'{}'", d.escape_literal(v))).collect::<Vec<_>>().join(",")
         };
-        sql = format!("SELECT * FROM ({sql}) WHERE {fexpr} {} ({list})", if negate { "NOT IN" } else { "IN" });
-        return Ok((sql, ocols));
+        return Ok(format!("{fexpr} {} ({list})", if negate { "NOT IN" } else { "IN" }));
     }
     let mut split: Option<(&str, &str, &str)> = None;
     for op in ["=~", ">=", "<=", "!=", "=", ">", "<"] {
@@ -182,15 +187,13 @@ pub(crate) fn compile_where(toks: &[&str], mut sql: String, ocols: Vec<String>, 
     if !soql_ident_ok(field) {
         return Err(format!("where : champ invalide : {field}"));
     }
-    let mut fexpr = soql_field(field, &ocols, jf, d);
-    let cond = if soql_num(val) && sqlop != "REGEXP" {
+    let mut fexpr = soql_field(field, ocols, jf, d);
+    Ok(if soql_num(val) && sqlop != "REGEXP" {
         if fexpr.starts_with("json_extract") { fexpr = d.cast_real(&fexpr); }
         format!("{fexpr} {sqlop} {val}")
     } else {
         format!("{fexpr} {sqlop} '{}'", d.escape_literal(val))
-    };
-    sql = format!("SELECT * FROM ({sql}) WHERE {cond}");
-    Ok((sql, ocols))
+    })
 }
 
 pub(crate) fn compile_sort(toks: &[&str], mut sql: String, ocols: Vec<String>, jf: Option<&str>, d: &dyn Dialect) -> Result<(String, Vec<String>), String> {
