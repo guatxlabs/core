@@ -105,6 +105,7 @@ pub(crate) fn mitre_parent_sql(col: &str) -> String {
 // dans le sous-module `dialect` (pur déplacement — aucun changement de comportement).
 // Le re-export ci-dessous préserve À L'IDENTIQUE les chemins publics `soql::Dialect`,
 // `soql::SqliteDialect`, `soql::SQLITE_DIALECT`, `soql::DUCKDB_DIALECT`, `soql::CLICKHOUSE_DIALECT`, …
+mod boolean;
 mod dialect;
 pub use dialect::*;
 
@@ -124,6 +125,7 @@ mod stages;
 pub use mask::*;
 pub use knowledge::*;
 pub use helpers::*;
+pub(crate) use boolean::*;
 pub(crate) use stages::*;
 
 // ---------------------------------------------------------------------------------------------

@@ -156,6 +156,31 @@ const C_ETAPES: &[Cas] = &[
 ];
 
 // ---------------------------------------------------------------------------------------------
+// D — TROIS FORMES QUI RENDAIENT UN RÉSULTAT FAUX, OU ÉCHOUAIENT À L'EXÉCUTION. Sur v0.2.6 :
+//   D1 à D4 : zéro ligne (`"host" = 'h1 or host=h2'`) ; D5 à D7 : comparaison au texte entier (le mot
+//        n'introduit pas une seconde clause, ou il est entre guillemets) : inchangé ;
+//   D8, D9 : `LIMIT -1`, que SQLite lit « sans limite » : toutes les valeurs ; D10 : inchangé ;
+//   D11 à D14 : erreur SQLite « DISTINCT is not supported for window functions ». D13 : `v` n'existe dans
+//        aucun sac, une valeur absente n'est pas comptée ; D14 : la colonne ajoutée est la seule de plus.
+// ---------------------------------------------------------------------------------------------
+const D_RESULTATS_FAUX: &[Cas] = &[
+    c("search | where host=h1 or host=h2 | table ts", Refus("where : connecteur non lu : « or »")),
+    c("search | where host=h1 AND ts > 3 | table ts", Refus("where : connecteur non lu : « AND »")),
+    c("search | where host=h1 or (host in (h2)) | table ts", Refus("where : connecteur non lu : « or »")),
+    c("search | where host=h1 and not host=h2 | table ts", Refus("where : connecteur non lu : « and »")),
+    c("search | where message = OR door | table ts", Lignes("2")),
+    c("search | where message = noir or blanc | table ts", Lignes("")),
+    c(r#"search | where message="a or host=h1" | table ts"#, Lignes("")),
+    c("search | top -1 host", Refus("top : nombre négatif interdit : -1")),
+    c("search | rare -1 host", Refus("rare : nombre négatif interdit : -1")),
+    c("search | top 0 host", Lignes("")),
+    c("search | eventstats dc(user) by host | table ts,dc", Lignes("1|2\n2|1\n3|2\n4|1\n5|2")),
+    c("search | eventstats dc(host) | table ts,dc", Lignes("1|3\n2|3\n3|3\n4|3\n5|3")),
+    c("search | eventstats dc(v) by host | head 1 | table dc", Lignes("0")),
+    c("search host=h2 | table ts,host | eventstats dc(host)", Lignes("2|h2|1")),
+];
+
+// ---------------------------------------------------------------------------------------------
 // TÉMOINS — RESTENT ADMIS, mêmes lignes et même SQL que sur e143c7c. Ils couvrent ce que les refus ne
 // doivent pas toucher : barre NON guillemetée, listes `in`/`not in`, valeur de champ qui porte des
 // parenthèses, terme entre guillemets, minuscules `or`/`not` en terme libre, `or` dans `eval`, et la
@@ -328,6 +353,11 @@ fn b_search_refuse_or_and_not_et_le_groupement() {
 #[test]
 fn c_un_jeton_qu_une_etape_ne_lit_pas_est_refuse() {
     verifier(C_ETAPES);
+}
+
+#[test]
+fn d_where_top_et_eventstats_dc_ne_rendent_plus_un_resultat_faux() {
+    verifier(D_RESULTATS_FAUX);
 }
 
 #[test]

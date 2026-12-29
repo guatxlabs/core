@@ -2597,6 +2597,7 @@ AND lk.\"key\"=\"src_ip\"";
         // vérifiée juste après contre les `mod …;` déclarés.
         let files: Vec<(&str, &str)> = vec![
             ("mod.rs", include_str!("soql/mod.rs")),
+            ("boolean.rs", include_str!("soql/boolean.rs")),
             ("helpers.rs", include_str!("soql/helpers.rs")),
             ("stages.rs", include_str!("soql/stages.rs")),
             ("knowledge.rs", include_str!("soql/knowledge.rs")),

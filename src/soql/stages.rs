@@ -144,6 +144,7 @@ pub(crate) fn compile_timechart(toks: &[&str], mut sql: String, mut ocols: Vec<S
 
 pub(crate) fn compile_where(toks: &[&str], mut sql: String, ocols: Vec<String>, jf: Option<&str>, d: &dyn Dialect) -> Result<(String, Vec<String>), String> {
     let expr = toks[1..].join(" ");
+    refuse_where_connector(&expr)?;
     // OP 2 (`in` / `not in`) dans `where` : résout le champ via `soql_field` (colonne réelle /
     // alias de stage / json_extract), CAST REAL si liste numérique sur champ JSON (même règle
     // que le `where` scalaire). Échappe les valeurs textuelles.
@@ -324,6 +325,11 @@ pub(crate) fn compile_top(toks: &[&str], mut sql: String, mut ocols: Vec<String>
             idx = 2;
         }
     }
+    // MÊME REFUS QUE `head`/`limit` (CORE-3) : SQLite lit un `LIMIT` négatif comme « sans limite », donc
+    // `top -3 host` rendait TOUTES les valeurs. `0` reste valide (`LIMIT 0` = aucune ligne).
+    if n < 0 {
+        return Err(format!("{} : nombre négatif interdit : {n}", toks[0]));
+    }
     let field = toks.get(idx).copied().unwrap_or("");
     if !soql_ident_ok(field) {
         return Err(format!("{} : champ invalide : {field}", toks[0]));
@@ -339,6 +345,15 @@ pub(crate) fn compile_top(toks: &[&str], mut sql: String, mut ocols: Vec<String>
     sql = format!("SELECT {fexpr} AS {qfield},COUNT(*) AS count FROM ({sql}) GROUP BY {gkey} ORDER BY count {dir} LIMIT {n}");
     ocols = vec![field.to_string(), "count".to_string()];
     Ok((sql, ocols))
+}
+
+/// Clause `PARTITION BY` d'`eventstats` ; vide sans `by` (l'agrégat porte sur toutes les lignes).
+fn partition_by(fields: &[String], ocols: &[String], jf: Option<&str>, d: &dyn Dialect) -> String {
+    if fields.is_empty() {
+        return String::new();
+    }
+    let pcols: Vec<String> = fields.iter().map(|f| soql_field(f, ocols, jf, d)).collect();
+    format!("PARTITION BY {}", pcols.join(","))
 }
 
 pub(crate) fn compile_eventstats(toks: &[&str], mut sql: String, mut ocols: Vec<String>, jf: Option<&str>, d: &dyn Dialect) -> Result<(String, Vec<String>), String> {
@@ -357,7 +372,7 @@ pub(crate) fn compile_eventstats(toks: &[&str], mut sql: String, mut ocols: Vec<
     // est refusé : « DISTINCT is not supported for window functions »). Le chemin `OVER (...)` produisait donc
     // du SQL INVALIDE -> règle MUETTE. On émet à la place une SOUS-REQUÊTE CORRÉLÉE par partition (sémantique
     // eventstats fidèle : l'agrégat de la partition est rattaché à CHAQUE ligne, sans replier les lignes). Les
-    // agrégats fenêtrables (count/sum/avg/min/max/dc) gardent le chemin `OVER (...)` INCHANGÉ (parité stricte).
+    // agrégats fenêtrables (count/sum/avg/min/max) gardent le chemin `OVER (...)` INCHANGÉ (parité stricte).
     if matches!(alias.as_str(), "values" | "list") {
         let where_c = if fields.is_empty() {
             // Pas de `by` : agrégat GLOBAL diffusé sur toutes les lignes (eventstats sans partition).
@@ -377,14 +392,25 @@ pub(crate) fn compile_eventstats(toks: &[&str], mut sql: String, mut ocols: Vec<
             "SELECT o.*, (SELECT {aggsql} FROM ({sql}) AS i{where_c}) AS {} FROM ({sql}) AS o",
             soql_qid(&alias)
         );
+    } else if alias == "dc" {
+        // `COUNT(DISTINCT x) OVER (...)` est refusé par SQLite (« DISTINCT is not supported for window
+        // functions ») : l'étape compilait et échouait à l'EXÉCUTION -> règle muette. Même compte, en
+        // fonctions fenêtrables : le plus grand `DENSE_RANK` de la partition est le nombre de valeurs
+        // distinctes, NULL compris s'il y en a (NULL est UN rang) ; on le retire, `COUNT(DISTINCT)` ne le
+        // compte pas. Un seul passage trié, contrairement à la sous-requête corrélée de `values`/`list`.
+        // Les deux colonnes de travail portent un `#`, qu'aucun nom de champ ne peut contenir ; la
+        // projection extérieure ne rend que les colonnes vivantes.
+        let x = soql_field(&read["dc(".len()..read.len() - 1], &ocols, jf, d);
+        let part = partition_by(&fields, &ocols, jf, d);
+        let order = if part.is_empty() { format!("ORDER BY {x}") } else { format!("{part} ORDER BY {x}") };
+        let live: Vec<String> = ocols.iter().map(|c| soql_qid(c)).collect();
+        sql = format!(
+            "SELECT {}, MAX(\"#rang\") OVER ({part}) - MAX(\"#nul\") OVER ({part}) AS \"dc\" FROM (SELECT *, DENSE_RANK() OVER ({order}) AS \"#rang\", CASE WHEN {x} IS NULL THEN 1 ELSE 0 END AS \"#nul\" FROM ({sql}))",
+            live.join(",")
+        );
     } else {
         // eventstats construit un PARTITION BY à partir des `soql_field` (pas d'alias).
-        let part = if fields.is_empty() {
-            String::new()
-        } else {
-            let pcols: Vec<String> = fields.iter().map(|f| soql_field(f, &ocols, jf, d)).collect();
-            format!("PARTITION BY {}", pcols.join(","))
-        };
+        let part = partition_by(&fields, &ocols, jf, d);
         sql = format!("SELECT *, {aggsql} OVER ({part}) AS {} FROM ({sql})", soql_qid(&alias));
     }
     ocols.push(alias.to_string());
