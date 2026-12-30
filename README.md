@@ -55,9 +55,9 @@ let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Sc
 // delegated to the target's `Dialect` (SQLite/DuckDB/ClickHouse), it is the single choke point.
 ```
 ```sh
-cargo test                   # 205 tests (166 unit + 33 integration + 5 differential parity + 1 doctest), 2 ignored
-cargo test --features forge  # 227 tests (Forge schema + tests enabled)
-cargo test --all-features    # 236 tests (+ `ai` and `cold_tier` modules)
+cargo test                   # 208 tests (166 unit + 36 integration + 5 differential parity + 1 doctest), 2 ignored
+cargo test --features forge  # 230 tests (Forge schema + tests enabled)
+cargo test --all-features    # 239 tests (+ `ai` and `cold_tier` modules)
 ```
 
 ### Field name and full-text search
@@ -266,7 +266,7 @@ require restarting the service; on the other hand a valid value already read sta
 restart.
 
 ## Status
-- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 205 tests (227 with `--features forge`, 236 with `--all-features`), measured on 2026-12-29.
+- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 208 tests (230 with `--features forge`, 239 with `--all-features`), measured on 2026-12-30.
 - ✅ Consumed by the Forge console and by Plume via a **git-dep pinned by tag**:
   `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — a standalone clone of
   either product compiles without having this repository next to it. **Pin `v0.2.6` or later.**

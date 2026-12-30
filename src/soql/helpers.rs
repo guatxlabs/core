@@ -658,6 +658,37 @@ pub(crate) fn soql_dur(s: &str) -> Result<i64, String> {
     Ok(secs)
 }
 
+/// `in` d'une expression d'`eval` : la suite doit être une LISTE de valeurs entre parenthèses. SQLite,
+/// DuckDB et ClickHouse lisent aussi `x IN <table>` : le nom qui suit désigne alors une table de la base,
+/// hors de la recherche. ClickHouse le lit encore ainsi à travers les parenthèses (`x IN (<table>)`) : un
+/// nom seul dans la liste n'est donc admis que s'il est une colonne en portée. `rest` = ce qui suit `in`.
+fn eval_in_list(rest: &[char], cols: &[String]) -> Result<(), String> {
+    let text: String = rest.iter().collect();
+    let inner = text.trim_start();
+    if !inner.starts_with('(') {
+        return Err("eval : `in` attend une liste entre parenthèses : `champ in (\"a\", \"b\")`".into());
+    }
+    let inner = inner.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
+    let end = inner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(inner.len());
+    let (name, after) = inner.split_at(end);
+    let alone = after.trim_start().starts_with(')');
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    let is_value = matches!(name.to_ascii_lowercase().as_str(), "null" | "true" | "false");
+    if alone && is_name && !is_value && !cols.iter().any(|c| c == name) {
+        return Err(format!("eval : `in ({name})` : « {name} » n'est pas une colonne en portée ; un texte s'écrit entre guillemets : `in (\"{name}\")`"));
+    }
+    Ok(())
+}
+
+/// Traduit une expression d'`eval` en SQL. Le texte vient de la requête : l'expression rendue doit rester
+/// UNE expression, entre les parenthèses que `compile_eval` pose autour d'elle. D'où, en plus des listes
+/// de fonctions et de mots refusés :
+///  - aucun début ni fin de commentaire SQL (`--`, `/*`, `*/`) formé par des opérateurs voisins : un texte
+///    placé dans un commentaire n'est plus un texte pour la base ;
+///  - parenthèses équilibrées, sans fermeture en avance ;
+///  - un nom collé à un guillemet est refusé (`e"…"`) : la base y lit un préfixe de texte, et DuckDB
+///    change alors la lecture des barres obliques inverses ;
+///  - `in` suivi d'une liste seulement (`eval_in_list`).
 pub(crate) fn soql_expr_sql(expr: &str, json_field: Option<&str>, cols: &[String], d: &dyn Dialect) -> Result<String, String> {
     // Allowlist des fonctions d'eval = la const de complétion EXPOSÉE (source unique de vérité) : la
     // complétion propose EXACTEMENT ce que ce chemin accepte -> aucune dérive possible (cf. SOQL_EVAL_FUNCTIONS).
@@ -670,6 +701,7 @@ pub(crate) fn soql_expr_sql(expr: &str, json_field: Option<&str>, cols: &[String
     ];
     let chars: Vec<char> = expr.chars().collect();
     let mut i = 0;
+    let mut depth = 0usize;
     let mut out = String::new();
     while i < chars.len() {
         let c = chars[i];
@@ -719,7 +751,12 @@ pub(crate) fn soql_expr_sql(expr: &str, json_field: Option<&str>, cols: &[String
             let is_fn = j < chars.len() && chars[j] == '(';
             let low = id.to_lowercase();
             if matches!(low.as_str(), "and" | "or" | "not" | "in" | "like" | "between" | "is" | "glob" | "null" | "true" | "false") {
+                if low == "in" {
+                    eval_in_list(&chars[i..], cols)?;
+                }
                 out.push_str(&low);
+            } else if matches!(chars.get(i), Some('\'' | '"')) {
+                return Err(format!("eval : « {id} » est collé à un guillemet : séparez-les par un opérateur (`{id} . \"texte\"`)"));
             } else if is_fn {
                 if !FNS.contains(&low.as_str()) {
                     return Err(format!("eval : fonction non autorisée : {id}"));
@@ -796,8 +833,18 @@ pub(crate) fn soql_expr_sql(expr: &str, json_field: Option<&str>, cols: &[String
             }
             _ => {}
         }
+        if matches!((out.chars().next_back(), c), (Some('-'), '-') | (Some('/'), '*') | (Some('*'), '/')) {
+            return Err(format!("eval : suite d'opérateurs non lue : « {}{c} » (pour soustraire un négatif, écrivez `a - (-1)`)", out.chars().next_back().unwrap_or(' ')));
+        }
         match c {
             '+' | '-' | '*' | '/' | '%' | '(' | ')' | ',' | '<' | '>' | '=' => {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.checked_sub(1).ok_or("eval : parenthèse fermante sans ouvrante")?;
+                    }
+                    _ => {}
+                }
                 out.push(c);
                 i += 1;
             }
@@ -807,6 +854,9 @@ pub(crate) fn soql_expr_sql(expr: &str, json_field: Option<&str>, cols: &[String
             }
             _ => return Err(format!("eval : caractère non autorisé : '{c}'")),
         }
+    }
+    if depth > 0 {
+        return Err("eval : parenthèse ouvrante sans fermante".into());
     }
     Ok(out)
 }

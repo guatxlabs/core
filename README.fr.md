@@ -54,9 +54,9 @@ let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Sc
 // délégué au `Dialect` de la cible (SQLite/DuckDB/ClickHouse), c'est le point d'étranglement unique.
 ```
 ```sh
-cargo test                   # 205 tests (166 unitaires + 33 d'intégration + 5 parité différentielle + 1 doctest), 2 ignorés
-cargo test --features forge  # 227 tests (schéma + tests Forge activés)
-cargo test --all-features    # 236 tests (+ modules `ai` et `cold_tier`)
+cargo test                   # 208 tests (166 unitaires + 36 d'intégration + 5 parité différentielle + 1 doctest), 2 ignorés
+cargo test --features forge  # 230 tests (schéma + tests Forge activés)
+cargo test --all-features    # 239 tests (+ modules `ai` et `cold_tier`)
 ```
 
 ### Nom de champ et recherche plein-texte
@@ -267,7 +267,7 @@ demande **pas** de redémarrer le service ; en revanche une valeur valide déjà
 redémarrage.
 
 ## Statut
-- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 205 tests (227 avec `--features forge`, 236 avec `--all-features`), mesurés le 2026-12-29.
+- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 208 tests (230 avec `--features forge`, 239 avec `--all-features`), mesurés le 2026-12-30.
 - ✅ Consommé par la console Forge et par Plume via une **git-dep épinglée par tag** :
   `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — un clone autonome de
   l'un ou l'autre produit compile sans avoir ce dépôt en voisin. **Épinglez `v0.2.6` ou plus récent.**
