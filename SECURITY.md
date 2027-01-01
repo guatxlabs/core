@@ -66,4 +66,4 @@ are not maintained; please upgrade.
 The core safety controls — the single GXQL compiler, the `soql_field` masking choke-point, `Deny`
 / hash masks applied at compile time, `RowFilter` row-scoping, and secret redaction/zeroization —
 are covered by tests (including a differential parity bench against the origin Plume compiler) and a
-CI pipeline that runs `cargo audit` and secret scanning on every push.
+CI pipeline that runs `cargo audit` and secret scanning on every push and every Monday.

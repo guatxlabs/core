@@ -73,4 +73,4 @@ Les contrôles de sûreté du cœur — le compilateur GXQL unique, le point d'�
 `soql_field`, les masques `Deny` / hash appliqués à la compilation, le périmètre de lignes `RowFilter`,
 et le caviardage/la mise à zéro des secrets — sont couverts par des tests (dont un banc de parité
 différentielle contre le compilateur d'origine de Plume) et par une chaîne de CI qui joue
-`cargo audit` et un scan de secrets à chaque push.
+`cargo audit` et un scan de secrets à chaque push et chaque lundi.

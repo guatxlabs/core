@@ -1,12 +1,13 @@
 //! Cœur partagé GuatX (Plume ↔ Forge).
 //!
-//! Décision d'archi : « cœur partagé, produits séparés ». Le ~70 % commun (moteur de requête,
-//! auth/host-guard, exécution read-only, packaging) vit ici ; Plume (SOC bleu) et la console Forge
-//! (rouge) en dépendent. v0 extrait le moteur **soql** (pur `std`, zéro dépendance) ; les autres
-//! primitives (auth argon2, host-guard, query-exec) remonteront ici quand les interfaces seront figées.
+//! Décision d'archi : « cœur partagé, produits séparés ». Plume (SOC bleu) et la console Forge (rouge)
+//! dépendent de cette crate, et n'ont pas de copie de ce qu'elle porte : le compilateur de requêtes
+//! [`soql`] (langage GXQL), la correspondance ATT&CK ([`attack`]), le vocabulaire CIM ([`cim`]), la
+//! lecture STIX ([`ti`]), les types de données du store ([`store`]) et la résolution de secrets
+//! ([`secret`]).
 //!
-//! Migration Plume = suite : le daemon Plume peut adopter `guatx_core::soql` à la place de son
-//! compiler interne, sans réécriture (même API). La console Forge l'utilise déjà.
+//! Ni réseau, ni base de données ici : l'authentification, l'exécution des requêtes et le stockage
+//! restent dans les produits. Trois dépendances directes, justifiées une à une dans le README.
 
 // SPI IA CONSEIL (advisory) — NL→GXQL. Derrière la feature `ai` (DÉFAUT OFF) : le build par
 // défaut est byte-identique (mode-0), rien de la couche IA n'entre. Pur `std`, zéro dép nouvelle ; le

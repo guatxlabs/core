@@ -61,13 +61,24 @@ ne fait qu'*ajouter* le schéma rouge et ses tests, il ne change jamais le compi
 
 ## Style de code
 
-- **Sans `openssl`, dépendances minimales.** Le cœur ne tire que `regex`, `serde_json`, `secrecy`,
-  `zeroize` (toutes déjà présentes dans l'arbre des deux consommateurs — aucune crate native/compilée
-  nouvelle). N'ajoutez pas de dépendance sans en discuter d'abord.
+- **Sans `openssl`, dépendances minimales.** Le cœur ne tire que `regex`, `serde_json` et `zeroize`, et
+  aucune crate native. N'ajoutez pas de dépendance sans en discuter d'abord.
 - **Le code propre à un produit vit derrière une feature.** Tout ce qui est propre à Forge va derrière
   la feature `forge` (OFF par défaut) ; le compilateur partagé reste indépendant des produits.
 - **Les secrets passent par la SPI.** Le matériel secret circule par `secret::SecretValue` / la SPI de
   fournisseur — jamais une `String` nue qui pourrait être journalisée.
+
+## Dépendances
+
+- La raison de garder chaque crate est dans le [README](README.fr.md#dépendances). En retirer une est
+  bienvenu quand le code qui la remplace est court et sans risque de sécurité.
+- **Dependabot propose, un mainteneur applique.** Ses commits ne portent pas l'identité du projet : le
+  contrôle `message-public` les refuse à dessein, et ses PR ne sont jamais fusionnées telles quelles.
+  Lancez `cargo update`, lisez les journaux de version, jouez les tests et `cargo audit`, committez
+  `Cargo.lock`, puis fermez la PR.
+- La CI joue `cargo audit --deny warnings` à chaque push et chaque lundi : une crate vulnérable, retirée
+  ou abandonnée la fait échouer.
+- Ce `Cargo.lock` ne sert qu'aux tests de ce dépôt. Plume et Forge résolvent les versions dans le leur.
 
 ## Pull requests
 
@@ -117,6 +128,7 @@ git config core.hooksPath .githooks   # arme les gardes ci-dessous
 
 **Deux gardes versionnées** appliquent le mécanisable : `pre-commit` refuse un commit dont
 l'auteur n'est pas le canonique ; `commit-msg` refuse un message portant un chemin machine,
-un pseudo personnel ou une adresse tierce. Le STYLE, lui, n'est pas mécanisé : une garde
-qui prétendrait en juger produirait du bruit et finirait désarmée. Il se tient à la
-relecture.
+un pseudo personnel, une adresse tierce, un trailer `Co-Authored-By`, ou l'une des formes
+objectives listées dans [AGENTS.fr.md](AGENTS.fr.md) (première personne, repère de session). La
+CI rejoue les mêmes règles sur ce qui est poussé. Savoir si une phrase s'adresse au public ne se
+mécanise pas : cela se tient à la relecture.

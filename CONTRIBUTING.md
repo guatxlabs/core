@@ -57,13 +57,23 @@ Everything must be **green** and **offline** — tests must not touch the networ
 
 ## Code style
 
-- **`openssl`-free, minimal deps.** The core pulls only `regex`, `serde_json`, `secrecy`, `zeroize`
-  (all already present in both consumers' trees — no new native/compiled crate). Do not add a
-  dependency without discussing it first.
+- **`openssl`-free, minimal deps.** The core pulls only `regex`, `serde_json` and `zeroize`, and no
+  native crate. Do not add a dependency without discussing it first.
 - **Product-specific code lives behind a feature.** Anything specific to Forge goes behind the
   `forge` feature (default OFF); the shared compiler stays product-agnostic.
 - **Secrets via the SPI.** Secret material flows through `secret::SecretValue` / the provider SPI —
   never a bare `String` that could be logged.
+
+## Dependencies
+
+- The reason each crate stays is in the [README](README.md#dependencies). Removing one is welcome when
+  the code that replaces it is small and carries no security risk.
+- **Dependabot proposes, a maintainer applies.** Its commits do not carry the project's identity, so the
+  `message-public` check refuses them by design and its PRs are never merged as is. Run `cargo update`,
+  read the changelogs, run the tests and `cargo audit`, commit `Cargo.lock`, then close the PR.
+- CI runs `cargo audit --deny warnings` on every push and every Monday: a vulnerable, yanked or
+  unmaintained crate fails it.
+- This `Cargo.lock` only serves this repository's own tests. Plume and Forge resolve versions in their own.
 
 ## Pull requests
 
@@ -112,6 +122,7 @@ git config core.hooksPath .githooks   # arms the guards below
 
 **Two versioned guards** enforce what can be mechanised: `pre-commit` refuses a commit whose
 author is not the canonical one; `commit-msg` refuses a message carrying a machine path,
-a personal handle or a third-party address. STYLE, on the other hand, is not mechanised: a guard
-that claimed to judge it would produce noise and would end up disarmed. It is upheld at
-review.
+a personal handle, a third-party address, a `Co-Authored-By` trailer, or one of the objective
+forms listed in [AGENTS.md](AGENTS.md) (first person, session marker). CI replays the same
+rules on what is pushed. Whether a sentence speaks to the public cannot be mechanised: that is
+upheld at review.

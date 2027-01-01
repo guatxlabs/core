@@ -6,14 +6,14 @@
 [guatxlabs/plume](https://github.com/guatxlabs/plume)) and to the Forge console (red),
 extracted so that the critical primitives have **a single implementation**.
 
-*Rust · lib · minimal dependencies: `regex`, `serde_json`, `secrecy`, `zeroize` (4 crates, all already
-present in the consumers' dependency tree — no new native/compiled crate).*
+*Rust · lib · three direct dependencies: `regex`, `serde_json`, `zeroize` — see
+[Dependencies](#dependencies).*
 
 Licensed under LGPL-3.0-or-later, see [COPYING.LESSER](COPYING.LESSER).
 
 ## Why
 - **Single source of truth**: a bug fixed / a feature added once benefits both products.
-- **Security consistency**: the guards (read-only compilation, anti-injection allowlist, auth) are
+- **Security consistency**: the guards (read-only compilation, anti-injection allowlist, field masking) are
   **critical** → one audited implementation is better than two that diverge.
 
 ## Contents
@@ -38,15 +38,35 @@ Licensed under LGPL-3.0-or-later, see [COPYING.LESSER](COPYING.LESSER).
   used to announce. **Read-only** SQL, values **escaped+inlined**
   (`soql_esc`, doubled quotes), idents validated, SQL keywords forbidden in `eval`, recursion ≤3.
   The `regexp`/`re_cap` UDFs (for `=~`/`rex`) are registered by the consumer on its connection.
+- `attack` — MITRE ATT&CK technique → tactic mapping (Enterprise), a curated table.
+- `cim` — the CIM contract: `category` taxonomy, core fields, `action` vocabulary, contract version.
+- `ti` — STIX 2.1 `indicator` objects → indicators of compromise. A pattern that cannot be translated
+  faithfully is skipped with its reason.
+- `store` — plain data types of the store (rows to insert, rows read), without any database driver.
+- `secret` — `SecretValue` (redacted in `Debug`, zeroized on drop) and the secret providers `file:`,
+  `env:` and `literal:`; the `vault:` provider is supplied by the consumer.
+- `ai` — natural language → GXQL: the provider contract and pure helpers, no network. The model proposes,
+  the compiler decides, nothing is executed.
 
-Coming next: auth (argon2 + anti-rebinding host-guard), read-only execution, packaging helpers.
+| Feature (all off by default) | What it adds |
+|---|---|
+| `forge` | the Forge schema, `Schema::forge()` |
+| `cold_tier` | the `StoreHandle::Parquet` variant, without any `parquet` dependency here |
+| `ai` | the `ai` module |
+
+Authentication, query execution and storage are **not** in this crate: they live in Plume and Forge.
+Moving the first two here (argon2, anti-rebinding host-guard, read-only execution) remains a plan.
 
 ## Golden rule
 **Nothing offensive here.** Attack modules, WAF/CF evasion, ROE logic → stay in **Forge**, a separate
-repository that depends on this core. `guatx-core` contains only generic infrastructure (query, auth,
-storage).
+repository that depends on this core. `guatx-core` contains only generic infrastructure (query,
+shared vocabularies, data types, secrets).
 
 ## Usage
+```toml
+[dependencies]
+guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.7" }
+```
 ```rust
 use guatx_core::soql::{compile, Schema};
 let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Schema::events())?;
@@ -265,12 +285,24 @@ and the message says so — it is a *server* configuration error, not an error i
 require restarting the service; on the other hand a valid value already read stays frozen until
 restart.
 
+## Dependencies
+Three direct crates, ten in the whole normal tree (measured on 2027-01-01). None compiles C code.
+
+| Crate | Why it stays |
+|---|---|
+| `regex` | Used by the compiler to read `in (…)` clauses, `where` and `rex` groups. Its matching time is linear in the input, which matters on untrusted query text. |
+| `serde_json` | Part of the public API (`store::Rows`) and the JSON reader for STIX files, which are untrusted input. |
+| `zeroize` | Wipes secrets from memory. A hand-written wipe can be removed by the optimiser without any warning. |
+
+`cargo audit` runs on every push and every Monday. The update procedure is in
+[CONTRIBUTING.md](CONTRIBUTING.md#dependencies).
+
 ## Status
-- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 208 tests (230 with `--features forge`, 239 with `--all-features`), measured on 2026-12-30.
+- ✅ Plume's compiler **promoted + generalised** here (18 pipeline stages, schema-generic). Full suite: 208 tests (230 with `--features forge`, 239 with `--all-features`), measured on 2027-01-01.
 - ✅ Consumed by the Forge console and by Plume via a **git-dep pinned by tag**:
-  `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — a standalone clone of
-  either product compiles without having this repository next to it. **Pin `v0.2.6` or later.**
-  Three reasons, of very different severity:
+  `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.7" }` — a standalone clone of
+  either product compiles without having this repository next to it. **Pin `v0.2.7` or later.**
+  Four reasons, of very different severity:
   - `v0.2.0` emitted, on untrusted input, filters on a column the user
     had never named (silent false negative in a detection rule) — fixed in `v0.2.1`,
     see the notes of that tag. This is the **correctness** reason: do not pin `v0.2.0`.
@@ -281,7 +313,11 @@ restart.
   - Tags before `v0.2.6` silently dropped or misread some query forms (a token no stage reads, a bare
     `OR`, an unknown `stats … by` key), and before `v0.2.5` a predicate could read the JSON bag raw
     under a field mask. `v0.2.6` refuses what it does not read; see the notes of tags `v0.2.4` to
-    `v0.2.6`. This is the second **correctness** reason, and why Plume and Forge both pin `v0.2.6`.
+    `v0.2.6`. This is the second **correctness** reason.
+  - Before `v0.2.7`, an `eval` expression could leave the parentheses placed around it or read another
+    table than the one searched, and `where … or`, a negative `top`/`rare` and `eventstats dc` gave a wrong
+    result or failed at execution. This is the **security** reason, and why Plume and Forge are both on
+    `v0.2.7`.
 - ✅ **Adoption by Plume completed**: differential parity harness on the corpus of the queries
   shipped with the product (bench `tests/plume_parity.rs`, 0 unexpected divergence), switch-over of the daemon, then removal
   of the internal compiler. No functionality lost — this core is now the only implementation.

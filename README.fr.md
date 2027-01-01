@@ -6,14 +6,14 @@
 [guatxlabs/plume](https://github.com/guatxlabs/plume)) et à la console Forge (rouge),
 extrait pour n'avoir **qu'une seule implémentation** des primitives critiques.
 
-*Rust · lib · dépendances minimales : `regex`, `serde_json`, `secrecy`, `zeroize` (4 crates, toutes déjà
-présentes dans l'arbre des consommateurs — aucune crate native/compilée nouvelle).*
+*Rust · lib · trois dépendances directes : `regex`, `serde_json`, `zeroize` — voir
+[Dépendances](#dépendances).*
 
 Sous licence LGPL-3.0-or-later, voir [COPYING.LESSER](COPYING.LESSER).
 
 ## Pourquoi
 - **Source unique de vérité** : un bug corrigé / une feature ajoutée une fois profite aux deux produits.
-- **Cohérence sécurité** : les garde-fous (compilation read-only, allowlist anti-injection, auth) sont
+- **Cohérence sécurité** : les garde-fous (compilation read-only, allowlist anti-injection, masquage de champs) sont
   **critiques** → une seule implémentation auditée vaut mieux que deux qui divergent.
 
 ## Contenu
@@ -38,14 +38,36 @@ Sous licence LGPL-3.0-or-later, voir [COPYING.LESSER](COPYING.LESSER).
   annonçait. SQL **read-only**, valeurs **échappées+inlinées**
   (`soql_esc`, quotes doublées), idents validés, mots-clés SQL interdits dans `eval`, récursion ≤3.
   Les UDF `regexp`/`re_cap` (pour `=~`/`rex`) sont enregistrées par le consommateur sur sa connexion.
+- `attack` — correspondance technique → tactique MITRE ATT&CK (Enterprise), une table tenue à la main.
+- `cim` — le contrat CIM : taxonomie `category`, champs cœur, vocabulaire `action`, version du contrat.
+- `ti` — objets STIX 2.1 `indicator` → indicateurs de compromission. Un motif qui ne se traduit pas
+  fidèlement est écarté avec sa raison.
+- `store` — types de données simples du store (lignes à insérer, lignes lues), sans pilote de base.
+- `secret` — `SecretValue` (caviardé en `Debug`, mis à zéro à la libération) et les fournisseurs `file:`,
+  `env:` et `literal:` ; le fournisseur `vault:` est apporté par le consommateur.
+- `ai` — langage naturel → GXQL : le contrat de fournisseur et des fonctions pures, sans réseau. Le modèle
+  propose, le compilateur décide, rien n'est exécuté.
 
-À venir : auth (argon2 + host-guard anti-rebinding), exécution read-only, helpers de packaging.
+| Feature (toutes éteintes par défaut) | Ce qu'elle ajoute |
+|---|---|
+| `forge` | le schéma Forge, `Schema::forge()` |
+| `cold_tier` | la variante `StoreHandle::Parquet`, sans dépendance `parquet` ici |
+| `ai` | le module `ai` |
+
+L'authentification, l'exécution des requêtes et le stockage ne sont **pas** dans cette crate : ils vivent
+dans Plume et Forge. Y remonter les deux premiers (argon2, host-guard anti-rebinding, exécution
+read-only) reste un projet.
 
 ## Règle d'or
 **Rien d'offensif ici.** Modules d'attaque, évasion WAF/CF, logique ROE → restent dans **Forge**, dépôt
-séparé qui dépend de ce cœur. `guatx-core` ne contient que de l'infra générique (requête, auth, stockage).
+séparé qui dépend de ce cœur. `guatx-core` ne contient que de l'infra générique (requête,
+vocabulaires partagés, types de données, secrets).
 
 ## Usage
+```toml
+[dependencies]
+guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.7" }
+```
 ```rust
 use guatx_core::soql::{compile, Schema};
 let c = compile("search severity=HIGH | stats count by mitre | sort -count", &Schema::events())?;
@@ -266,12 +288,24 @@ valeur **valide** est mise en cache (lecture unique par processus) : corriger un
 demande **pas** de redémarrer le service ; en revanche une valeur valide déjà lue reste figée jusqu'au
 redémarrage.
 
+## Dépendances
+Trois crates directes, dix dans tout l'arbre normal (mesuré le 2027-01-01). Aucune ne compile de code C.
+
+| Crate | Pourquoi elle reste |
+|---|---|
+| `regex` | Le compilateur s'en sert pour lire les clauses `in (…)`, `where` et les groupes de `rex`. Son temps de recherche est linéaire en la taille de l'entrée, ce qui compte sur un texte de requête non fiable. |
+| `serde_json` | Fait partie de l'API publique (`store::Rows`) et lit le JSON des fichiers STIX, entrée non fiable. |
+| `zeroize` | Efface les secrets de la mémoire. Un effacement écrit à la main peut être supprimé par l'optimiseur sans avertissement. |
+
+`cargo audit` tourne à chaque push et chaque lundi. La procédure de mise à jour est dans
+[CONTRIBUTING.fr.md](CONTRIBUTING.fr.md#dépendances).
+
 ## Statut
-- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 208 tests (230 avec `--features forge`, 239 avec `--all-features`), mesurés le 2026-12-30.
+- ✅ Compilateur de Plume **promu + généralisé** ici (18 étapes de pipeline, schéma-générique). Suite complète : 208 tests (230 avec `--features forge`, 239 avec `--all-features`), mesurés le 2027-01-01.
 - ✅ Consommé par la console Forge et par Plume via une **git-dep épinglée par tag** :
-  `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.6" }` — un clone autonome de
-  l'un ou l'autre produit compile sans avoir ce dépôt en voisin. **Épinglez `v0.2.6` ou plus récent.**
-  Trois raisons, de gravité très différente :
+  `guatx-core = { git = "https://github.com/guatxlabs/core", tag = "v0.2.7" }` — un clone autonome de
+  l'un ou l'autre produit compile sans avoir ce dépôt en voisin. **Épinglez `v0.2.7` ou plus récent.**
+  Quatre raisons, de gravité très différente :
   - `v0.2.0` émettait, sur une entrée non fiable, des filtres portant sur une colonne que l'utilisateur
     n'avait jamais nommée (faux négatif silencieux dans une règle de détection) — corrigé en `v0.2.1`,
     cf. les notes de ce tag. C'est la raison **de correction** : n'épinglez pas `v0.2.0`.
@@ -282,8 +316,11 @@ redémarrage.
   - avant `v0.2.6`, certaines formes de requête étaient jetées ou lues de travers en silence
     (un jeton qu'aucune étape ne lit, un `OR` nu, une clé de `stats … by` inconnue), et avant `v0.2.5`
     un prédicat pouvait lire le sac JSON brut sous un masque de champ. `v0.2.6` refuse ce qu'il ne lit
-    pas ; cf. les notes des tags `v0.2.4` à `v0.2.6`. C'est la seconde raison **de correction**, et la
-    raison pour laquelle Plume et Forge épinglent tous deux `v0.2.6`.
+    pas ; cf. les notes des tags `v0.2.4` à `v0.2.6`. C'est la seconde raison **de correction**.
+  - avant `v0.2.7`, une expression `eval` pouvait sortir des parenthèses posées autour d'elle ou lire une
+    autre table que celle de la recherche, et `where … or`, un `top`/`rare` négatif et `eventstats dc`
+    rendaient un résultat faux ou échouaient à l'exécution. C'est la raison **de sécurité**, et la raison
+    pour laquelle Plume et Forge sont tous deux en `v0.2.7`.
 - ✅ **Adoption par Plume terminée** : harnais de parité différentielle sur le corpus des requêtes
   livrées avec le produit (banc `tests/plume_parity.rs`, 0 divergence inattendue), bascule du daemon, puis suppression
   du compilateur interne. Aucune fonctionnalité perdue — ce cœur est désormais l'unique implémentation.
