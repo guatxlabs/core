@@ -18,6 +18,10 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  # Une CVE peut être publiée sur une dépendance SANS qu'aucun commit ne parte : sans passe
+  # programmée, `cargo audit` ne la verrait qu'au push suivant. Chaque lundi, sur `main`.
+  schedule:
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 # Annule les runs obsolètes sur une même ref (économie de runners).
