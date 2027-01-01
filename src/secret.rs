@@ -15,34 +15,36 @@
 //! ainsi la sémantique PROPRE à chaque appelant sans l'homogénéiser.
 //!
 //! JAMAIS DE SECRET DANS UN LOG : `SecretError` ne porte QUE chemin/schéma/nature ; `SecretValue` est
-//! `Debug`-rédigé et zeroizé au drop (`secrecy::SecretString`).
+//! `Debug`-rédigé (impl ci-dessous) et zéroïsé au drop (`zeroize::Zeroizing`).
 
-use secrecy::{ExposeSecret, SecretString};
+use zeroize::Zeroizing;
 
-/// Valeur de secret résolue. Enveloppe `secrecy::SecretString` : `Debug` rédigé, zéroïsée au drop.
+/// Valeur de secret résolue. Enveloppe `zeroize::Zeroizing<String>` : zéroïsée au drop, capacité
+/// comprise. `Zeroizing` affiche son contenu en `Debug` : c'est l'impl `Debug` ci-dessous, écrite à la
+/// main, qui rédige. Ne JAMAIS la remplacer par un `derive(Debug)`.
 /// N'expose la matière qu'explicitement via `expose()`/`into_string()` (chemins de cutover verbatim).
 #[derive(Clone)]
-pub struct SecretValue(SecretString);
+pub struct SecretValue(Zeroizing<String>);
 
 impl SecretValue {
     /// Construit depuis une `String` déjà lue VERBATIM (aucun strip appliqué ici).
     pub fn new(s: String) -> Self {
-        SecretValue(SecretString::from(s))
+        SecretValue(Zeroizing::new(s))
     }
     /// Emprunte la matière (pour l'appliquer, ex. `PRAGMA key`). NE PAS journaliser.
     pub fn expose(&self) -> &str {
-        self.0.expose_secret()
+        self.0.as_str()
     }
     /// Consomme et rend la `String` (pour les appelants qui ont besoin d'une `String` possédée,
     /// ex. rétrocompat `cfg_secret -> String`). NE PAS journaliser.
     pub fn into_string(self) -> String {
-        self.0.expose_secret().to_string()
+        self.0.as_str().to_string()
     }
 }
 
 impl std::fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // JAMAIS la matière (défense en profondeur : `secrecy` rédige déjà, on le rend explicite).
+        // JAMAIS la matière : cette impl est la SEULE rédaction, `Zeroizing` n'en a pas.
         f.write_str("SecretValue(REDACTED)")
     }
 }

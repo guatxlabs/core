@@ -41,8 +41,7 @@ regex = "1"   # utilisé par l'étape soql `rex` (extraction de groupes nommés)
               # tests, d'où la SUPPRESSION de la dev-dependency `regex` redondante.
 serde_json = "1"   # DTO de lecture `store::Rows` (`Vec<Vec<Value>>` + `from_query_json`).
                    # Couplage serde_json UNIQUEMENT (aucun rusqlite : le trait/impl restent au daemon).
-# SECRET-PROVIDER SPI (Phase 2) : `secret::SecretValue` enveloppe `secrecy::SecretString` (Debug rédigé,
-# zéroïsé au drop via `zeroize`). Les DEUX sont DÉJÀ dans l'arbre du daemon (secrecy 0.10 / zeroize 1.9,
-# tirés transitivement par `age`) -> promus en deps DIRECTES ici, AUCUNE crate native/compilée nouvelle.
-secrecy = "0.10"
+# SECRET-PROVIDER SPI (Phase 2) : `secret::SecretValue` enveloppe `zeroize::Zeroizing<String>` (zéroïsé
+# au drop) et rédige lui-même son `Debug`. `zeroize` n'a aucune dépendance et n'est PAS réécrit ici :
+# un effacement maison peut être supprimé par l'optimiseur sans que rien ne le signale.
 zeroize = "1"
